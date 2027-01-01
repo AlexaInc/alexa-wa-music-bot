@@ -126,6 +126,10 @@ const config = {
   // lunyx-dl binary location is hardcoded in src/lunyx.js
   // (<project>/bin/lunyx-dl[.exe], auto-downloaded by postinstall).
   lunyxAudioFormat: (process.env.LUNYX_AUDIO_FORMAT || 'opus').toLowerCase(),
+  // Signed-in YouTube cookies source links (e.g. GitHub Gist raw cookies.txt
+  // exports), comma-separated. Downloaded + merged into lunyx-dl's
+  // cookies.txt at boot / every 6h / on !ytcookies / on sign-in failures.
+  cookiesUrls: envList('YT_COOKIES_URLS'),
   lunyxVideoFormat:
     process.env.LUNYX_VIDEO_FORMAT ||
     `bestvideo[height<=${envInt('MAX_HEIGHT', 720)}]+bestaudio/best[height<=${envInt('MAX_HEIGHT', 720)}]/best`,

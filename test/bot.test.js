@@ -270,6 +270,7 @@ test('digitsOf/splitIdentities handle phone JIDs, LIDs and device suffixes', () 
 
 test('OWNER_NUMBER + OWNER_LID env both grant ownership (fresh config load)', () => {
   const cfgPath = require.resolve('../src/config');
+  const originalModule = require.cache[cfgPath]; // restore this exact instance after (other modules hold it)
   const prevNum = process.env.OWNER_NUMBER;
   const prevLid = process.env.OWNER_LID;
   try {
@@ -285,8 +286,8 @@ test('OWNER_NUMBER + OWNER_LID env both grant ownership (fresh config load)', ()
   } finally {
     if (prevNum === undefined) delete process.env.OWNER_NUMBER; else process.env.OWNER_NUMBER = prevNum;
     if (prevLid === undefined) delete process.env.OWNER_LID; else process.env.OWNER_LID = prevLid;
-    delete require.cache[cfgPath];
-    require('../src/config'); // restore a clean module for other tests
+    if (originalModule) require.cache[cfgPath] = originalModule;
+    else delete require.cache[cfgPath];
   }
 });
 
@@ -472,6 +473,84 @@ test('importCookies validates Netscape youtube cookies and writes the file', () 
     else process.env.XDG_CONFIG_HOME = prev;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ---- cookie links (YT_COOKIES_URLS gists) ---------------------------------- */
+
+const ckLine = (name, val, domain = '.youtube.com') => `${domain}\tTRUE\t/\tTRUE\t1893456000\t${name}\t${val}`;
+
+test('mergeCookiesTexts dedupes by domain/path/name, later wins', () => {
+  const a = ['# Netscape', ckLine('SID', 'old'), ckLine('PREF', 'p1')].join('\n');
+  const b = [ckLine('SID', 'new'), ckLine('SAPISID', 'sp'), ckLine('SID', 'g', '.google.com')].join('\n');
+  const merged = lunyx.mergeCookiesTexts([a, b]);
+  const lines = merged.split('\n').filter((l) => l && !l.startsWith('#'));
+  assert.equal(lines.length, 4);
+  assert.ok(lines.some((l) => l.endsWith('\tSID\tnew')));
+  assert.ok(!lines.some((l) => l.endsWith('\tSID\told')));
+});
+
+test('withAuthRetry refreshes cookies from links and retries on sign-in failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-ckretry-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  const { config } = require('../src/config');
+  const prevUrls = config.cookiesUrls;
+  const realFetch = globalThis.fetch;
+  process.env.XDG_CONFIG_HOME = dir;
+  config.cookiesUrls = ['https://gist.example/cookies.txt'];
+  const ckTxt = [ckLine('SID', 's'), ckLine('SAPISID', 'sp'), ckLine('VISITOR_INFO1_LIVE', 'v')].join('\n');
+  globalThis.fetch = async () => ({ ok: true, text: async () => ckTxt });
+  try {
+    let calls = 0;
+    const out = await lunyx.withAuthRetry(async () => {
+      calls++;
+      if (calls === 1) throw new lunyx.LunyxError('sign-in required: bot check', {});
+      return 'ok-file';
+    }, 'test download');
+    assert.equal(out, 'ok-file');
+    assert.equal(calls, 2);
+    assert.equal(lunyx.sessionInfo().hasCookies, true);
+  } finally {
+    globalThis.fetch = realFetch;
+    config.cookiesUrls = prevUrls;
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('refreshCookiesFromUrls merges multiple links and skips dead ones', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-cklinks-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  const { config } = require('../src/config');
+  const prevUrls = config.cookiesUrls;
+  const realFetch = globalThis.fetch;
+  process.env.XDG_CONFIG_HOME = dir;
+  config.cookiesUrls = ['https://gist.example/good.txt', 'https://gist.example/dead.txt'];
+  const good = [ckLine('SID', 's'), ckLine('SAPISID', 'sp'), ckLine('VISITOR_INFO1_LIVE', 'v'), ckLine('PREF', 'p')].join('\n');
+  globalThis.fetch = async (url) =>
+    String(url).includes('good')
+      ? { ok: true, text: async () => good }
+      : { ok: false, status: 404, text: async () => 'not found' };
+  try {
+    const res = await lunyx.refreshCookiesFromUrls({ force: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.sources, 1);
+    assert.equal(res.count, 4);
+    assert.deepEqual(res.failed, ['https://gist.example/dead.txt']);
+    assert.equal(lunyx.sessionInfo().cookiesLinks, 2);
+    assert.equal(lunyx.sessionInfo().hasCookies, true);
+  } finally {
+    globalThis.fetch = realFetch;
+    config.cookiesUrls = prevUrls;
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ytcookies handler exists (link-refresh flow)', () => {
+  const commands = require('../src/commands');
+  assert.equal(typeof commands._internal.HANDLERS.ytcookies, 'function');
 });
 
 test('broadcast command removed; ytlogin handler exists', () => {

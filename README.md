@@ -115,7 +115,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!addsudo` `!delsudo` `!listsudo` | owner-managed sudo list |
 | `!ytlogin` | owner: lunyx-dl Google sign-in (device code) from chat — no shell needed |
 | `!ytlogout` | owner: delete the lunyx-dl session files (fix stale/badauth sessions) |
-| `!ytcookies` | owner: reply to a browser-exported `cookies.txt` (or send it with that caption) to import a signed-in YouTube session — bypasses the OAuth bridge entirely |
+| `!ytcookies` | owner: refresh the signed-in session from the `YT_COOKIES_URLS` gist links (merged into lunyx-dl's cookies.txt; also auto at boot, every 6h, and on sign-in failures) |
 | ~~`!broadcast`~~ | **removed on purpose** — WhatsApp flags/bans mass-broadcast accounts |
 | `!settings` | show this group's settings |
 | `!playmode` | toggle admin-only play per group |
@@ -148,6 +148,7 @@ full annotated list. Key settings:
 | `AUTO_END_IDLE_SEC` | leave the VC after idle seconds with empty queue (0 = stay) |
 | `AUTO_ANSWER_CALLS` | answer incoming DM calls and stream the caller's queue |
 | `LUNYX_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/lunyx-dl[.exe]`, auto-downloaded by postinstall) |
+| `YT_COOKIES_URLS` | comma-separated gist raw `cookies.txt` links (logged-in youtube.com exports); merged into lunyx-dl's session at boot / 6h / `!ytcookies` / on sign-in failure retries |
 | *(hardcoded)* TV list | AlexaxMusic's `tv-channels.json` URL is hardcoded in `src/tv.js`; the list auto-refreshes every 30 minutes in the background (stale list served if a refresh fails) |
 | `LOGGER_CHAT_JID` | chat that receives now-playing logs |
 | `PORT` | if set, serves `GET /health` (JSON status) |
@@ -208,10 +209,12 @@ npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys
   `credentials.json` to force a refresh-token exchange. `!doctor` shows
   the exact session files/expiry the bot sees. If minting stays blocked,
   `!ytlogout` lets lunyx-dl fall back to anonymous downloads. The reliable
-  bypass: export `cookies.txt` from your browser (logged into
-  youtube.com), send it to the bot and reply `!ytcookies` — downloads then
-  use that session directly, no bridge involved. (Downloads also
-  auto-retry once after clearing a stale access token on badauth.)
+  bypass: put browser-exported `cookies.txt` files (logged into
+  youtube.com) on gist links in `YT_COOKIES_URLS` (comma-separated,
+  multiple allowed) — the bot merges them into lunyx-dl's session at
+  boot / every 6h / on `!ytcookies`, no bridge involved. (Downloads also
+  auto-retry once after clearing a stale access token on badauth, and
+  again after a cookie-link refresh on sign-in failures.)
 - **No audio in call** — check `npm run doctor` for ffmpeg, and the log for
   `[call-media]` errors from baileys-mod. MLow-profile peers are handled by
   baileys-mod's bundled encoder (see its `CALLS.md`).

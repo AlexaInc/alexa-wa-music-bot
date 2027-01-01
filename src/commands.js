@@ -527,14 +527,22 @@ async function queueFromArg(ctx, player, rawArg, { video = false, force = false,
  */
 /** Human-readable lunyx-dl session state from lunyx.sessionInfo(). */
 function lunyxSessionText(si) {
-  if (!si.hasCredentials) return 'no sign-in saved — run !ytlogin (owner)';
+  const links = si.cookiesLinks ? `; ${si.cookiesLinks} cookie link(s) configured` : '';
+  if (si.hasCookies) {
+    return `signed in via cookies.txt${links}`;
+  }
+  if (!si.hasCredentials) {
+    return si.cookiesLinks
+      ? `no session cookie yet — refresh with !ytcookies${links}`
+      : 'no sign-in saved — run !ytlogin (owner)';
+  }
   const access =
     si.accessExpiresInSec == null
       ? 'no access token'
       : si.accessExpiresInSec > 0
         ? `access token expires in ${Math.round(si.accessExpiresInSec / 60)}m`
         : 'access token EXPIRED (will refresh)';
-  return `signed in (refresh token ${si.hasRefreshToken ? 'yes' : 'NO'}, ${access}; web cookies ${si.hasCookies ? 'yes' : 'none — minting failed (badauth?)'})`;
+  return `signed in (refresh token ${si.hasRefreshToken ? 'yes' : 'NO'}, ${access}; web cookies none — minting failed (badauth?)${links})`;
 }
 
 function kickDmDial(ctx, player, video) {
@@ -1185,47 +1193,30 @@ const HANDLERS = {
   },
 
   /**
-   * !ytcookies — owner-only: import a browser-exported cookies.txt
-   * (Netscape format, logged-in youtube.com session) as lunyx-dl's
-   * session. Reply to the file with !ytcookies, or send the file with
-   * caption "!ytcookies". With cookies.txt present lunyx-dl is "logged
-   * in" and never runs the OAuthLogin bridge — the reliable fix when
-   * Google rejects session minting (badauth) from the server IP.
+   * !ytcookies — owner-only: (re)download the signed-in YouTube session
+   * from the configured cookie links (YT_COOKIES_URLS in .env — gist
+   * raw cookies.txt URLs, comma-separated), merge them, and import as
+   * lunyx-dl's cookies.txt. Also runs automatically at boot, every 6h,
+   * and when a download fails sign-in checks.
    */
   async ytcookies(ctx) {
     if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
-    if (!ctx.runtime.baileys?.downloadMediaMessage) {
-      return ctx.reply(ctx.t('ytcookies_failed', { error: 'baileys-mod media download unavailable' }));
+    const res = await lunyx
+      .refreshCookiesFromUrls({ force: true })
+      .catch((e) => ({ ok: false, reason: 'error', error: e.message, failed: [] }));
+    if (!res.ok) {
+      if (res.reason === 'not-configured') return ctx.reply(ctx.t('ytcookies_nolinks'));
+      const detail =
+        res.reason === 'fetch-failed'
+          ? 'all cookie links failed to fetch'
+          : res.reason === 'invalid'
+            ? `no valid signed-in cookies found in the linked files (found ${res.count} youtube cookie(s), need SID lines from a logged-in export)`
+            : res.error || 'unknown error';
+      return ctx.reply(ctx.t('ytcookies_failed', { error: detail }));
     }
-    // Source document: replied-to message, or this message itself.
-    let quoted = ctx.quoted;
-    let docHolder = quoted ? unwrapMessage(quoted.message) : null;
-    if (!docHolder) {
-      docHolder = unwrapMessage(ctx.msg);
-      quoted = {
-        stanzaId: ctx.m.key.id,
-        participant: ctx.m.key.participant || ctx.chatJid,
-        message: docHolder,
-      };
-    }
-    const doc = docHolder?.documentMessage;
-    if (!doc) return ctx.reply(ctx.t('ytcookies_usage'));
-    let buf;
-    try {
-      buf = await downloadQuotedMedia(ctx.runtime, ctx.m, quoted);
-    } catch (e) {
-      return ctx.reply(ctx.t('ytcookies_failed', { error: truncate(e.message, 200) }));
-    }
-    if (!buf?.length || buf.length > 2_000_000) return ctx.reply(ctx.t('ytcookies_usage'));
-    let res;
-    try {
-      res = lunyx.importCookies(buf.toString('utf8'));
-    } catch (e) {
-      return ctx.reply(ctx.t('ytcookies_failed', { error: truncate(e.message, 200) }));
-    }
-    if (!res.ok) return ctx.reply(ctx.t('ytcookies_badfile', { count: res.count }));
-    ctx.runtime.logger.info?.(`[ytcookies] imported ${res.count} youtube cookies -> ${res.path}`);
-    await ctx.reply(ctx.t('ytcookies_done', { count: res.count, path: res.path }));
+    let text = ctx.t('ytcookies_done', { count: res.count, sources: res.sources });
+    if (res.failed?.length) text += '\n' + ctx.t('ytcookies_partial', { failed: res.failed.length });
+    await ctx.reply(text);
   },
 
   async settings(ctx) {

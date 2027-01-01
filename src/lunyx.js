@@ -654,6 +654,7 @@ function sessionInfo() {
     hasAccessToken: false,
     accessExpiresInSec: null, // null = no token/expiry recorded; <0 = expired
     hasCookies: false,
+    cookiesLinks: cookiesUrls().length,
   };
   try {
     info.hasCookies = fs.existsSync(p.cookiesPath);
@@ -717,17 +718,35 @@ function forceFreshAccessToken() {
  * badauth again and the error propagates to the auth-specific guidance.
  */
 async function withAuthRetry(fn, label = 'download') {
+  let err;
   try {
     return await fn();
   } catch (e) {
-    if (e && e.badauth && forceFreshAccessToken()) {
-      logger.warn?.(
-        `[lunyx] ${label}: badauth — cleared the stale access token to force a refresh-token exchange; retrying once`
-      );
+    err = e;
+  }
+  // Stage 1: stale access token -> clear it (forces a refresh-token
+  // exchange for a fresh one) and retry once.
+  if (err && err.badauth && forceFreshAccessToken()) {
+    logger.warn?.(
+      `[lunyx] ${label}: badauth — cleared the stale access token to force a refresh-token exchange; retrying once`
+    );
+    try {
+      return await fn();
+    } catch (e2) {
+      err = e2;
+    }
+  }
+  // Stage 2: session missing/rejected (bot-check, expired cookies,
+  // still-badauth) -> pull fresh cookies from the configured gist links
+  // and retry once with the new signed-in session.
+  if (err && (err.badauth || err.needsLogin) && cookiesUrls().length) {
+    const refreshed = await refreshCookiesFromUrls().catch(() => null);
+    if (refreshed?.ok) {
+      logger.warn?.(`[lunyx] ${label}: refreshed cookies from ${refreshed.sources} link(s); retrying`);
       return fn();
     }
-    throw e;
   }
+  throw err;
 }
 
 /**
@@ -762,6 +781,98 @@ function importCookies(text) {
   return { ok: true, count: ytCount, path: p.cookiesPath };
 }
 
+/* ------------------------------------------------------------------ */
+/* Cookie links (YT_COOKIES_URLS): gist-hosted cookies.txt files the   */
+/* owner maintains. The bot downloads + merges them into lunyx-dl's   */
+/* cookies.txt — at boot, every 6h, on !ytcookies, and automatically  */
+/* when a download fails sign-in checks. Merging de-duplicates by     */
+/* (domain, path, name) with later links winning, so several          */
+/* accounts/exports can be combined; dead links are skipped, not      */
+/* fatal, as long as one good source remains.                         */
+/* ------------------------------------------------------------------ */
+
+const COOKIES_REFRESH_MS = 6 * 60 * 60 * 1000;
+let _cookiesLastRefreshAt = 0;
+let _cookiesLastUrlsKey = '';
+let _cookiesTimer = null;
+
+/** Configured cookie source URLs (comma-separated in YT_COOKIES_URLS). */
+function cookiesUrls() {
+  return (config.cookiesUrls || []).filter(Boolean);
+}
+
+/** Merge several Netscape cookies.txt texts; later entries win per cookie. */
+function mergeCookiesTexts(texts) {
+  const byKey = new Map();
+  for (const text of texts) {
+    for (const line of String(text || '').split(/\r?\n/)) {
+      if (!line || line.startsWith('#')) continue;
+      const parts = line.split('\t');
+      if (parts.length < 7) continue;
+      byKey.set(`${parts[0]}\t${parts[2]}\t${parts[5]}`, line);
+    }
+  }
+  return '# Netscape HTTP Cookie File\n' + [...byKey.values()].join('\n') + '\n';
+}
+
+/**
+ * Download every configured cookie link, merge, validate and import.
+ * Never throws. Returns { ok, reason?, count, path?, sources?, failed[] }.
+ * Non-force calls are throttled to one attempt per minute (the download
+ * auto-retry path); !ytcookies passes { force: true }.
+ */
+async function refreshCookiesFromUrls({ force = false } = {}) {
+  const urls = cookiesUrls();
+  if (!urls.length) return { ok: false, reason: 'not-configured', count: 0, failed: [] };
+  const urlsKey = urls.join(',');
+  if (urlsKey !== _cookiesLastUrlsKey) {
+    _cookiesLastUrlsKey = urlsKey;
+    _cookiesLastRefreshAt = 0; // config changed -> throttle reset
+  }
+  if (!force && _cookiesLastRefreshAt && Date.now() - _cookiesLastRefreshAt < 60_000) {
+    return { ok: false, reason: 'throttled', count: 0, failed: [] };
+  }
+  _cookiesLastRefreshAt = Date.now();
+  const texts = [];
+  const failed = [];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'AlexaWA-MusicBot/1.0' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      texts.push(await res.text());
+    } catch (e) {
+      failed.push(url);
+      logger.warn?.(`[lunyx] cookie link fetch failed (${url}): ${e.message}`);
+    }
+  }
+  if (!texts.length) return { ok: false, reason: 'fetch-failed', count: 0, failed };
+  let res;
+  try {
+    res = importCookies(mergeCookiesTexts(texts));
+  } catch (e) {
+    return { ok: false, reason: 'error', error: e.message, count: 0, failed };
+  }
+  if (!res.ok) return { ok: false, reason: 'invalid', count: res.count, failed };
+  logger.info?.(`[lunyx] cookies refreshed from ${texts.length} link(s): ${res.count} youtube cookies (${failed.length} failed)`);
+  return { ok: true, count: res.count, path: res.path, sources: texts.length, failed };
+}
+
+/** Boot prime + 6-hourly cookie-link refresh. No-op without links. */
+function startCookiesAutoRefresh() {
+  if (_cookiesTimer) return _cookiesTimer;
+  if (!cookiesUrls().length) return null;
+  refreshCookiesFromUrls().catch(() => {});
+  _cookiesTimer = setInterval(() => {
+    refreshCookiesFromUrls().catch(() => {});
+  }, COOKIES_REFRESH_MS);
+  _cookiesTimer.unref?.();
+  return _cookiesTimer;
+}
+
 module.exports = {
   setLogger,
   errorTail,
@@ -771,6 +882,10 @@ module.exports = {
   forceFreshAccessToken,
   withAuthRetry,
   importCookies,
+  cookiesUrls,
+  mergeCookiesTexts,
+  refreshCookiesFromUrls,
+  startCookiesAutoRefresh,
   parseLoginCode,
   startLogin,
   loginState,

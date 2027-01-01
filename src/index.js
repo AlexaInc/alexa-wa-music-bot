@@ -44,6 +44,9 @@ sources.setLogger(logger);
 tvMod.setLogger(logger);
 // Hardcoded TV list: prime now, auto-refresh every 30 minutes in background.
 tvMod.startAutoRefresh();
+// Gist cookie links (YT_COOKIES_URLS): prime lunyx-dl's cookies.txt now,
+// then refresh every 6h (no-op when no links configured).
+lunyx.startCookiesAutoRefresh();
 
 const USE_PAIRING = process.argv.includes('--pairing') || config.pairing;
 
