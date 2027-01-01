@@ -115,6 +115,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!addsudo` `!delsudo` `!listsudo` | owner-managed sudo list |
 | `!ytlogin` | owner: lunyx-dl Google sign-in (device code) from chat — no shell needed |
 | `!ytlogout` | owner: delete the lunyx-dl session files (fix stale/badauth sessions) |
+| `!ytcookies` | owner: reply to a browser-exported `cookies.txt` (or send it with that caption) to import a signed-in YouTube session — bypasses the OAuth bridge entirely |
 | ~~`!broadcast`~~ | **removed on purpose** — WhatsApp flags/bans mass-broadcast accounts |
 | `!settings` | show this group's settings |
 | `!playmode` | toggle admin-only play per group |
@@ -206,7 +207,11 @@ npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys
   `!ytlogin`; or delete just `access_token`/`expiry` from
   `credentials.json` to force a refresh-token exchange. `!doctor` shows
   the exact session files/expiry the bot sees. If minting stays blocked,
-  `!ytlogout` lets lunyx-dl fall back to anonymous downloads.
+  `!ytlogout` lets lunyx-dl fall back to anonymous downloads. The reliable
+  bypass: export `cookies.txt` from your browser (logged into
+  youtube.com), send it to the bot and reply `!ytcookies` — downloads then
+  use that session directly, no bridge involved. (Downloads also
+  auto-retry once after clearing a stale access token on badauth.)
 - **No audio in call** — check `npm run doctor` for ffmpeg, and the log for
   `[call-media]` errors from baileys-mod. MLow-profile peers are handled by
   baileys-mod's bundled encoder (see its `CALLS.md`).

@@ -1184,6 +1184,50 @@ const HANDLERS = {
     );
   },
 
+  /**
+   * !ytcookies — owner-only: import a browser-exported cookies.txt
+   * (Netscape format, logged-in youtube.com session) as lunyx-dl's
+   * session. Reply to the file with !ytcookies, or send the file with
+   * caption "!ytcookies". With cookies.txt present lunyx-dl is "logged
+   * in" and never runs the OAuthLogin bridge — the reliable fix when
+   * Google rejects session minting (badauth) from the server IP.
+   */
+  async ytcookies(ctx) {
+    if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
+    if (!ctx.runtime.baileys?.downloadMediaMessage) {
+      return ctx.reply(ctx.t('ytcookies_failed', { error: 'baileys-mod media download unavailable' }));
+    }
+    // Source document: replied-to message, or this message itself.
+    let quoted = ctx.quoted;
+    let docHolder = quoted ? unwrapMessage(quoted.message) : null;
+    if (!docHolder) {
+      docHolder = unwrapMessage(ctx.msg);
+      quoted = {
+        stanzaId: ctx.m.key.id,
+        participant: ctx.m.key.participant || ctx.chatJid,
+        message: docHolder,
+      };
+    }
+    const doc = docHolder?.documentMessage;
+    if (!doc) return ctx.reply(ctx.t('ytcookies_usage'));
+    let buf;
+    try {
+      buf = await downloadQuotedMedia(ctx.runtime, ctx.m, quoted);
+    } catch (e) {
+      return ctx.reply(ctx.t('ytcookies_failed', { error: truncate(e.message, 200) }));
+    }
+    if (!buf?.length || buf.length > 2_000_000) return ctx.reply(ctx.t('ytcookies_usage'));
+    let res;
+    try {
+      res = lunyx.importCookies(buf.toString('utf8'));
+    } catch (e) {
+      return ctx.reply(ctx.t('ytcookies_failed', { error: truncate(e.message, 200) }));
+    }
+    if (!res.ok) return ctx.reply(ctx.t('ytcookies_badfile', { count: res.count }));
+    ctx.runtime.logger.info?.(`[ytcookies] imported ${res.count} youtube cookies -> ${res.path}`);
+    await ctx.reply(ctx.t('ytcookies_done', { count: res.count, path: res.path }));
+  },
+
   async settings(ctx) {
     const { store } = ctx.runtime;
     await ctx.reply(

@@ -342,23 +342,25 @@ async function downloadAudio(target, { dir = config.downloadDir, onProgress = nu
   const key = 'audio:' + id + ':' + config.lunyxAudioFormat;
   if (inflight.has(key)) return inflight.get(key);
 
-  const p = semaphore
-    .run(async () => {
-      const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, AUDIO_EXTS) : null;
-      if (again) return again;
-      const tpl = path.join(dir, '%(id)s.%(ext)s');
-      const { stdout } = await runLunyx(
-        ['-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, youtubeWatchUrl(id)],
-        { onProgress }
-      );
-      const saved = parseSavedPaths(stdout);
-      const file = saved[saved.length - 1];
-      if (!file || !fs.existsSync(file)) {
-        throw new LunyxError('lunyx-dl finished but reported no saved file');
-      }
-      return file;
-    })
-    .finally(() => inflight.delete(key));
+  const p = withAuthRetry(
+    () =>
+      semaphore.run(async () => {
+        const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, AUDIO_EXTS) : null;
+        if (again) return again;
+        const tpl = path.join(dir, '%(id)s.%(ext)s');
+        const { stdout } = await runLunyx(
+          ['-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, youtubeWatchUrl(id)],
+          { onProgress }
+        );
+        const saved = parseSavedPaths(stdout);
+        const file = saved[saved.length - 1];
+        if (!file || !fs.existsSync(file)) {
+          throw new LunyxError('lunyx-dl finished but reported no saved file');
+        }
+        return file;
+      }),
+    'audio download'
+  ).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
 }
@@ -374,20 +376,22 @@ async function downloadVideo(target, { dir = config.downloadDir, onProgress = nu
   const key = 'video:' + id + ':' + sel;
   if (inflight.has(key)) return inflight.get(key);
 
-  const p = semaphore
-    .run(async () => {
-      const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, VIDEO_EXTS) : null;
-      if (again) return again;
-      const tpl = path.join(dir, '%(id)s.%(ext)s');
-      const { stdout } = await runLunyx(['-f', sel, '-o', tpl, youtubeWatchUrl(id)], { onProgress });
-      const saved = parseSavedPaths(stdout);
-      const file = saved[saved.length - 1];
-      if (!file || !fs.existsSync(file)) {
-        throw new LunyxError('lunyx-dl finished but reported no saved file');
-      }
-      return file;
-    })
-    .finally(() => inflight.delete(key));
+  const p = withAuthRetry(
+    () =>
+      semaphore.run(async () => {
+        const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, VIDEO_EXTS) : null;
+        if (again) return again;
+        const tpl = path.join(dir, '%(id)s.%(ext)s');
+        const { stdout } = await runLunyx(['-f', sel, '-o', tpl, youtubeWatchUrl(id)], { onProgress });
+        const saved = parseSavedPaths(stdout);
+        const file = saved[saved.length - 1];
+        if (!file || !fs.existsSync(file)) {
+          throw new LunyxError('lunyx-dl finished but reported no saved file');
+        }
+        return file;
+      }),
+    'video download'
+  ).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
 }
@@ -401,9 +405,13 @@ async function downloadVideo(target, { dir = config.downloadDir, onProgress = nu
 async function downloadPlaylistAudio(playlistUrl, limit, { dir = config.downloadDir, onProgress = null } = {}) {
   ensureDir(dir);
   const tpl = path.join(dir, '%(id)s.%(ext)s');
-  const { stdout } = await runLunyx(
-    ['--playlist-items', `1-${limit}`, '-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, String(playlistUrl)],
-    { onProgress }
+  const { stdout } = await withAuthRetry(
+    () =>
+      runLunyx(
+        ['--playlist-items', `1-${limit}`, '-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, String(playlistUrl)],
+        { onProgress }
+      ),
+    'playlist download'
   );
   const saved = parseSavedPaths(stdout);
   if (!saved.length) throw new LunyxError('lunyx-dl saved no playlist files');
@@ -676,12 +684,93 @@ function clearSession() {
   return { removed, ...sessionInfo() };
 }
 
+/**
+ * Clear the stored access token (keeping the refresh token) so lunyx-dl's
+ * next run mints a FRESH access token via the refresh-token grant instead
+ * of presenting the stale one its file-expiry check keeps reusing — the
+ * usual cause of OAuthLogin "badauth". Returns true when a token was
+ * actually cleared (false = nothing stale to clear, retry pointless).
+ * The file is replaced atomically; no other credential fields change.
+ */
+function forceFreshAccessToken() {
+  const p = sessionPaths();
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(p.credentialsPath, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!raw.refresh_token) return false;
+  if (!raw.access_token && !raw.expiry) return false; // already fresh
+  raw.access_token = '';
+  raw.expiry = 0;
+  const tmp = p.credentialsPath + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, p.credentialsPath);
+  return true;
+}
+
+/**
+ * Run a download attempt; on badauth (Google rejected the stored access
+ * token at the session bridge) clear that token and retry ONCE with a
+ * freshly-minted one. If the bridge is IP-blocked the retry fails with
+ * badauth again and the error propagates to the auth-specific guidance.
+ */
+async function withAuthRetry(fn, label = 'download') {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e && e.badauth && forceFreshAccessToken()) {
+      logger.warn?.(
+        `[lunyx] ${label}: badauth — cleared the stale access token to force a refresh-token exchange; retrying once`
+      );
+      return fn();
+    }
+    throw e;
+  }
+}
+
+/**
+ * Import a Netscape-format cookies.txt (browser export of a logged-in
+ * youtube.com session) into lunyx-dl's cookies path. When cookies.txt
+ * exists, lunyx-dl loads it, considers itself logged in, and never runs
+ * the OAuthLogin bridge — the reliable bypass when Google rejects
+ * session minting from a server IP. Validates structure before writing;
+ * returns { ok, count?, path? } and never throws on bad input.
+ */
+function importCookies(text) {
+  const content = String(text || '');
+  let ytCount = 0;
+  let hasSid = false;
+  for (const line of content.split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split('\t');
+    if (parts.length < 7) continue;
+    const domain = parts[0].trim().toLowerCase();
+    const name = parts[5].trim();
+    if (domain.includes('youtube.com')) {
+      ytCount++;
+      if (name === 'SID' || name === '__Secure-3PSID' || name === 'SAPISID' || name === '__Secure-1PSID') hasSid = true;
+    }
+  }
+  if (ytCount < 3 || !hasSid) return { ok: false, count: ytCount };
+  const p = sessionPaths();
+  fs.mkdirSync(p.configDir, { recursive: true, mode: 0o700 });
+  const tmp = p.cookiesPath + '.tmp';
+  fs.writeFileSync(tmp, content.endsWith('\n') ? content : content + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, p.cookiesPath);
+  return { ok: true, count: ytCount, path: p.cookiesPath };
+}
+
 module.exports = {
   setLogger,
   errorTail,
   sessionPaths,
   sessionInfo,
   clearSession,
+  forceFreshAccessToken,
+  withAuthRetry,
+  importCookies,
   parseLoginCode,
   startLogin,
   loginState,

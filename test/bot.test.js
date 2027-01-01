@@ -391,6 +391,89 @@ test('sessionInfo/clearSession mirror lunyx-dl config dir (XDG override)', () =>
   }
 });
 
+test('forceFreshAccessToken clears stale access token, keeps refresh token', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-fresh-'));
+  const prev = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const sessDir = path.join(dir, 'lunyx-dl');
+    fs.mkdirSync(sessDir, { recursive: true });
+    const credPath = path.join(sessDir, 'credentials.json');
+    fs.writeFileSync(credPath, JSON.stringify({ client_id: 'cid', refresh_token: 'refresh-keep', access_token: 'stale', expiry: 9999999999 }));
+    assert.equal(lunyx.forceFreshAccessToken(), true);
+    const after = JSON.parse(fs.readFileSync(credPath, 'utf8'));
+    assert.equal(after.access_token, '');
+    assert.equal(after.expiry, 0);
+    assert.equal(after.refresh_token, 'refresh-keep');
+    assert.equal(after.client_id, 'cid');
+    assert.equal(lunyx.forceFreshAccessToken(), false); // already fresh
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('withAuthRetry retries once after clearing a stale token on badauth', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-retry-'));
+  const prev = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const sessDir = path.join(dir, 'lunyx-dl');
+    fs.mkdirSync(sessDir, { recursive: true });
+    const credPath = path.join(sessDir, 'credentials.json');
+    fs.writeFileSync(credPath, JSON.stringify({ refresh_token: 'r', access_token: 'stale', expiry: 9999999999 }));
+    let calls = 0;
+    const out = await lunyx.withAuthRetry(async () => {
+      calls++;
+      if (calls === 1) throw new lunyx.LunyxError('google session: OAuthLogin HTTP 403: Error=badauth', {});
+      return 'ok-file';
+    }, 'test download');
+    assert.equal(out, 'ok-file');
+    assert.equal(calls, 2);
+    assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).access_token, '');
+    // No credentials left to clear -> badauth propagates without retry
+    fs.unlinkSync(credPath);
+    let calls2 = 0;
+    await assert.rejects(
+      lunyx.withAuthRetry(async () => {
+        calls2++;
+        throw new lunyx.LunyxError('OAuthLogin HTTP 403: Error=badauth', {});
+      }),
+      /badauth/
+    );
+    assert.equal(calls2, 1);
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('importCookies validates Netscape youtube cookies and writes the file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-cookies-'));
+  const prev = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    assert.equal(lunyx.importCookies('not a cookie file').ok, false);
+    const line = (name, val) => `.youtube.com\tTRUE\t/\tTRUE\t1893456000\t${name}\t${val}`;
+    const txt = ['# Netscape HTTP Cookie File', line('SID', 's1'), line('VISITOR_INFO1_LIVE', 'v'), line('SAPISID', 'sp'), line('PREF', 'p')].join('\n');
+    const res = lunyx.importCookies(txt);
+    assert.equal(res.ok, true);
+    assert.equal(res.count, 4);
+    assert.ok(fs.existsSync(res.path));
+    assert.equal(lunyx.sessionInfo().hasCookies, true);
+    // youtube cookies without a SID are not a signed-in session
+    fs.unlinkSync(res.path);
+    const noSid = [line('VISITOR_INFO1_LIVE', 'v'), line('PREF', 'p'), line('YSC', 'y')].join('\n');
+    assert.equal(lunyx.importCookies(noSid).ok, false);
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('broadcast command removed; ytlogin handler exists', () => {
   const commands = require('../src/commands');
   const H = commands._internal.HANDLERS;
