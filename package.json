@@ -21,7 +21,8 @@
     "doctor": "node src/index.js --doctor",
     "setup:lunyx": "node scripts/install-lunyx.mjs",
     "lunyx:login": "node scripts/lunyx-login.mjs",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "postinstall": "node scripts/install-lunyx.mjs --postinstall"
   },
   "dependencies": {
     "@alexainc/baileys-mod": "github:AlexaInc/baileys-mod",

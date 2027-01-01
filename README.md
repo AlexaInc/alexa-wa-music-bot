@@ -56,10 +56,12 @@ WhatsApp messages ──► commands.js ──► player.js ──► baileys-mo
 ```bash
 git clone <this repo> alexa-wa-music-bot && cd alexa-wa-music-bot
 
-# 1. dependencies (baileys-mod comes from GitHub, it is not on npm)
+# 1. dependencies (baileys-mod comes from GitHub, it is not on npm).
+#    The postinstall hook automatically downloads the pinned lunyx-dl
+#    v1.0.0 binary into ./bin (SHA-256 verified) as part of npm install.
 npm install
 
-# 2. pinned lunyx-dl v1.0.0 binary into ./bin (SHA-256 verified)
+# 2. (only if the postinstall download failed, e.g. you were offline)
 npm run setup:lunyx
 
 # 3. Google sign-in for lunyx-dl (once; mints a session automatically)
