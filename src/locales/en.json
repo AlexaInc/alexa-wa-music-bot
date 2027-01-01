@@ -119,7 +119,7 @@
   "doctor_baileys": "@alexainc/baileys-mod call API: {status}",
   "doctor_calls": "Active call sessions: {count}",
   "download_failed": "Download failed.\n{error}\n\nTip: run `npm run lunyx:login` once so lunyx-dl is signed in to Google (needed when YouTube asks for sign-in).",
-  "lunyx_missing": "lunyx-dl binary not found.\nInstall it with: npm run setup:lunyx\n(or set LUNYX_DL_BIN in .env)\nRelease: https://github.com/AlexaInc/lunyx-dl/releases/tag/v1.0.0",
+  "lunyx_missing": "lunyx-dl binary not found in ./bin.\nInstall it with: npm install (auto-download) or npm run setup:lunyx\nRelease: https://github.com/AlexaInc/lunyx-dl/releases/tag/v1.0.0",
   "group_only_vc": "Voice-chat commands work in groups. In this chat, !play queues songs for a 1:1 call — send !callme when you're ready.",
   "processing": "Working on it…"
 }

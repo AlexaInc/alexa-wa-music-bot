@@ -320,6 +320,14 @@ test('TV list URL is hardcoded and cache refreshes every 30 minutes', async () =
 
 /* ---- lunyx login (!ytlogin backend) + broadcast removal -------------------- */
 
+test('lunyx binary path is hardcoded to <project>/bin with OS suffix', () => {
+  const p = lunyx.lunyxBinPath();
+  const exe = process.platform === 'win32' ? 'lunyx-dl.exe' : 'lunyx-dl';
+  assert.ok(path.isAbsolute(p), p);
+  assert.ok(p.endsWith(path.join('bin', exe)), p);
+  assert.ok(p.includes('alexa-wa-music-bot'), p); // project-local, never env/PATH
+});
+
 test('lunyx login helpers parse the device code', () => {
   assert.equal(lunyx.parseLoginCode('  code: QJT-WVH-CDBM'), 'QJT-WVH-CDBM');
   assert.equal(lunyx.parseLoginCode('Waiting for authorization...'), null);

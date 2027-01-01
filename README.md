@@ -145,7 +145,7 @@ full annotated list. Key settings:
 | `DURATION_LIMIT_MIN` / `QUEUE_LIMIT` / `PLAYLIST_LIMIT` | AlexaxMusic defaults: 60 min / 20 / 20 |
 | `AUTO_END_IDLE_SEC` | leave the VC after idle seconds with empty queue (0 = stay) |
 | `AUTO_ANSWER_CALLS` | answer incoming DM calls and stream the caller's queue |
-| `LUNYX_DL_BIN`, `LUNYX_AUDIO_FORMAT` | binary path / `opus` (default), `mp3`, … |
+| `LUNYX_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/lunyx-dl[.exe]`, auto-downloaded by postinstall) |
 | *(hardcoded)* TV list | AlexaxMusic's `tv-channels.json` URL is hardcoded in `src/tv.js`; the list auto-refreshes every 30 minutes in the background (stale list served if a refresh fails) |
 | `LOGGER_CHAT_JID` | chat that receives now-playing logs |
 | `PORT` | if set, serves `GET /health` (JSON status) |

@@ -123,7 +123,8 @@ const config = {
   pingImg: process.env.PING_IMG || '',
 
   // lunyx-dl
-  lunyxBin: process.env.LUNYX_DL_BIN || '',
+  // lunyx-dl binary location is hardcoded in src/lunyx.js
+  // (<project>/bin/lunyx-dl[.exe], auto-downloaded by postinstall).
   lunyxAudioFormat: (process.env.LUNYX_AUDIO_FORMAT || 'opus').toLowerCase(),
   lunyxVideoFormat:
     process.env.LUNYX_VIDEO_FORMAT ||

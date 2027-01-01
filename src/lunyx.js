@@ -39,11 +39,15 @@ function setLogger(l) {
   logger = l;
 }
 
+/**
+ * lunyx-dl binary path — HARDCODED to <project>/bin with the OS-correct
+ * executable name. No env override, no PATH lookup: the postinstall hook
+ * (or `npm run setup:lunyx`) always installs into this exact location,
+ * so the app auto-configures the same way on Linux/macOS/Windows.
+ */
 function lunyxBinPath() {
-  if (config.lunyxBin) return config.lunyxBin;
-  const local = path.join(config.root, 'bin', process.platform === 'win32' ? 'lunyx-dl.exe' : 'lunyx-dl');
-  if (fs.existsSync(local)) return local;
-  return 'lunyx-dl'; // PATH lookup
+  const exe = process.platform === 'win32' ? 'lunyx-dl.exe' : 'lunyx-dl';
+  return path.join(config.root, 'bin', exe);
 }
 
 /** True when the value is a bare video id, a YouTube URL, or a playlist URL. */
@@ -156,9 +160,7 @@ const semaphore = new Semaphore(config.lunyxConcurrency);
 const inflight = new Map(); // cacheKey -> Promise<filePath> (dedupe, like AlexaxMusic)
 
 function binExists() {
-  const bin = lunyxBinPath();
-  if (bin.includes(path.sep) || bin.includes('/')) return fs.existsSync(bin);
-  return true; // PATH lookup; spawn failure will tell us
+  return fs.existsSync(lunyxBinPath());
 }
 
 /**
