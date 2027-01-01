@@ -109,6 +109,21 @@ test('store: sudo/auth/blacklist/lang persist across reload', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('store: owner audio preset persists across reload (null = env/default)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexawa-preset-'));
+  const file = path.join(dir, 'db.json');
+  const s = new Store(file);
+  assert.equal(s.getAudioPreset(), null);
+  s.setAudioPreset('music-max');
+  s.save();
+  assert.equal(new Store(file).getAudioPreset(), 'music-max');
+  const s2 = new Store(file);
+  s2.setAudioPreset(null); // !quality reset
+  s2.save();
+  assert.equal(new Store(file).getAudioPreset(), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 /* ---- player queue mirror against a baileys-mod-shaped fake session -------- */
 
 class FakeSession extends EventEmitter {
@@ -255,6 +270,43 @@ test('player DM held queue: force unshifts before any session', async () => {
   await player.flushQueueToSession();
   assert.equal(player.current.title, 'urgent');
   assert.deepEqual(player.queue.map((t) => t.title), ['first']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('player stamps the current audio preset on appended native tracks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexawa-audiopreset-'));
+  const f = path.join(dir, 'a.mp3');
+  fs.writeFileSync(f, 'fake');
+  const mk = () =>
+    sources.makeTrack({ id: 'file:p', title: 'p', kind: 'file', filePath: f, duration: '1:00', durationSec: 60 });
+  const fakeSock = { hangupCall: async () => {}, stopCallMedia() {} };
+  const logger = { info() {}, debug() {}, warn() {} };
+
+  // provider set (owner override) wins
+  const m1 = new PlayerManager(fakeSock, { logger, hooks: {}, getAudioPreset: () => 'music-max' });
+  const p1 = m1.getOrCreateGroup('111@g.us');
+  const s1 = new FakeSession();
+  p1.attach(s1, 'C1', 'C1@call');
+  await p1.enqueue(mk());
+  assert.equal(s1._current.audioQuality.preset, 'music-max');
+
+  // provider unset -> config default (music-hd)
+  const m2 = new PlayerManager(fakeSock, { logger, hooks: {} });
+  const p2 = m2.getOrCreateGroup('222@g.us');
+  const s2 = new FakeSession();
+  p2.attach(s2, 'C2', 'C2@call');
+  await p2.enqueue(mk());
+  assert.equal(s2._current.audioQuality.preset, 'music-hd');
+
+  // invalid provider value -> field omitted entirely (library default applies)
+  const m3 = new PlayerManager(fakeSock, { logger, hooks: {}, getAudioPreset: () => 'bogus-9000' });
+  assert.equal(m3.currentAudioPreset(), null);
+  const p3 = m3.getOrCreateGroup('333@g.us');
+  const s3 = new FakeSession();
+  p3.attach(s3, 'C3', 'C3@call');
+  await p3.enqueue(mk());
+  assert.equal(s3._current.audioQuality, undefined);
+
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -504,6 +556,21 @@ test('refreshCookiesFromUrls merges multiple links and skips dead ones', async (
     config.cookiesFile = prevCookiesFile;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('quality handler + aliases exist; preset names validate', () => {
+  const commands = require('../src/commands');
+  assert.equal(typeof commands._internal.HANDLERS.quality, 'function');
+  assert.equal(commands._internal.ALIASES.audioquality, 'quality');
+  assert.equal(commands._internal.ALIASES.preset, 'quality');
+  const playerMod = require('../src/player');
+  assert.equal(playerMod.isKnownAudioPreset('music-hd'), true);
+  assert.equal(playerMod.isKnownAudioPreset('speech'), true);
+  assert.equal(playerMod.isKnownAudioPreset('music-max-128'), true);
+  assert.equal(playerMod.isKnownAudioPreset('bogus'), false);
+  assert.equal(playerMod.isKnownAudioPreset(''), false);
+  assert.ok(playerMod.AUDIO_PRESETS['music-hd']);
+  assert.ok(playerMod.knownAudioPresets().includes('music-stereo'));
 });
 
 test('ytcookies handler exists (link-refresh flow)', () => {

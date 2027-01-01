@@ -30,6 +30,41 @@
 const sources = require('./sources');
 const { config } = require('./config');
 
+/**
+ * Call-audio quality presets (baileys-mod `audioQuality: { preset }` on
+ * append/streamAudio — see its CALLS.md "Audio quality presets"). The
+ * library default is speech-optimized; the music* presets force the
+ * CELT-escape path, far clearer for songs. Descriptions mirror the
+ * library docs; validation also accepts any preset the installed
+ * library itself exports (future-proof if it grows new tiers).
+ */
+const AUDIO_PRESETS = {
+  speech: 'SILK-WB 16 kHz mono 16k — voice (library default)',
+  'speech-hd': 'SILK-WB 16 kHz mono 32k — voice, cleaner',
+  music: 'CELT-WB 16 kHz mono 24k — songs, minimal bandwidth',
+  'music-plus': 'CELT-WB 16 kHz mono 32k — songs',
+  'music-stereo': 'CELT-FB 48 kHz stereo 64k — songs, stereo on a budget',
+  'music-hd': 'CELT-FB 48 kHz mono 64k — songs, clear (live-verified)',
+  'music-hd-96': 'CELT-FB 48 kHz mono 96k — top mono tier',
+  'music-max': 'CELT-FB 48 kHz stereo 96k — songs, stereo',
+  'music-max-128': 'CELT-FB 48 kHz stereo 128k — experimental top tier',
+};
+
+function knownAudioPresets() {
+  const names = new Set(Object.keys(AUDIO_PRESETS));
+  try {
+    const lib = require('@alexainc/baileys-mod');
+    if (lib && lib.AUDIO_QUALITY_PRESETS) {
+      for (const k of Object.keys(lib.AUDIO_QUALITY_PRESETS)) names.add(k);
+    }
+  } catch {}
+  return [...names];
+}
+
+function isKnownAudioPreset(name) {
+  return typeof name === 'string' && name.length > 0 && knownAudioPresets().includes(name);
+}
+
 function pseudoTrack(native) {
   return sources.makeTrack({
     title: (native && (native.title || native.audio || native.video)) || 'Unknown',
@@ -96,6 +131,11 @@ class Player {
   nativeTrack(track) {
     const src = sources.trackSource(track);
     const nt = { audio: src, title: track.title };
+    // Current call-audio preset (owner-set via !quality, else env/default).
+    // Resolved at append time, so a preset change applies from the next
+    // queued track; an invalid value omits the field (library default).
+    const preset = this.manager.currentAudioPreset();
+    if (preset) nt.audioQuality = { preset };
     if (track.video) {
       nt.video = src;
       if (track.videoPreset) nt.videoQuality = { preset: track.videoPreset };
@@ -286,11 +326,23 @@ class Player {
 }
 
 class PlayerManager {
-  constructor(sock, { logger = console, hooks = {} } = {}) {
+  constructor(sock, { logger = console, hooks = {}, getAudioPreset = null } = {}) {
     this.sock = sock;
     this.logger = logger;
     this.hooks = hooks;
+    // () => owner-set preset (store) — resolution falls back to config.
+    this._getAudioPreset = typeof getAudioPreset === 'function' ? getAudioPreset : null;
     this.players = new Map(); // key -> Player (groupJid or `dm:<peerJid>`)
+  }
+
+  /** Effective call-audio preset name, or null (library default/env). */
+  currentAudioPreset() {
+    let p = null;
+    try {
+      p = this._getAudioPreset ? this._getAudioPreset() : null;
+    } catch {}
+    p = (p || config.audioPreset || '').toString().trim().toLowerCase();
+    return isKnownAudioPreset(p) ? p : null;
   }
 
   groupKey(jid) {
@@ -458,4 +510,4 @@ class PlayerManager {
   }
 }
 
-module.exports = { Player, PlayerManager };
+module.exports = { Player, PlayerManager, AUDIO_PRESETS, knownAudioPresets, isKnownAudioPreset };

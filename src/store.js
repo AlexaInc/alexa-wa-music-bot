@@ -20,6 +20,7 @@ const DEFAULT_DB = {
   knownChats: {}, // jid -> { type, name, updatedAt }
   knownUsers: {}, // key -> { name, updatedAt }
   loggerEnabled: true,
+  audioPreset: null, // owner-set call-audio quality preset (!quality); null = env/default
   groups: {}, // jid -> { playModeAdminOnly, cmdDelete, lang, authUsers:[key] }
 };
 
@@ -160,6 +161,15 @@ class Store {
   }
   setLoggerEnabled(v) {
     this.db.loggerEnabled = !!v;
+    this._mark();
+  }
+
+  // ---- call audio preset (owner-set via !quality) ---------------------------
+  getAudioPreset() {
+    return this.db.audioPreset || null;
+  }
+  setAudioPreset(v) {
+    this.db.audioPreset = v || null;
     this._mark();
   }
 

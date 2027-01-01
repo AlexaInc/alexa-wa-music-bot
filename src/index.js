@@ -81,6 +81,7 @@ const runtime = {
 };
 runtime.players = new PlayerManager(null, {
   logger,
+  getAudioPreset: () => store.getAudioPreset() || config.audioPreset,
   hooks: {
     onNowPlaying: (player, track) => {
       commands.announceNowPlaying(runtime, player, track).catch((e) =>
@@ -132,6 +133,8 @@ async function runDoctor() {
   } else {
     console.log('baileys  : NOT INSTALLED — run: npm install');
   }
+  const ownerPreset = store.getAudioPreset();
+  console.log(`audio    : preset=${ownerPreset || config.audioPreset} (${ownerPreset ? 'owner-set via !quality' : 'env/default'}; change with !quality in chat)`);
   console.log(`node     : ${process.version}`);
   console.log(`downloads: ${config.downloadDir} (exists: ${fs.existsSync(config.downloadDir)})`);
   console.log(`auth dir : ${config.authDir}`);

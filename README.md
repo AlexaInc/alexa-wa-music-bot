@@ -118,6 +118,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!addsudo` `!delsudo` `!listsudo` | owner-managed sudo list |
 | `!ytlogout` | owner: delete the yt-dlp cookies file (fix stale/expired cookie sessions) |
 | `!ytcookies` | owner: refresh the signed-in session from the `YT_COOKIES_URLS` gist links (merged into data/cookies.txt; also auto at boot, every 6h, and on sign-in failures) |
+| `!quality [preset\|list\|reset]` | call-audio quality presets (`speech` … `music-max-128`); no arg lists them + current. Owner: `!quality <preset>` switches live (persisted, applies from the next queued track), `!quality reset` restores the .env/default (`music-hd`) |
 | ~~`!broadcast`~~ | **removed on purpose** — WhatsApp flags/bans mass-broadcast accounts |
 | `!settings` | show this group's settings |
 | `!playmode` | toggle admin-only play per group |
@@ -149,6 +150,7 @@ full annotated list. Key settings:
 | `DURATION_LIMIT_MIN` / `QUEUE_LIMIT` / `PLAYLIST_LIMIT` | AlexaxMusic defaults: 60 min / 20 / 20 |
 | `AUTO_END_IDLE_SEC` | leave the VC after idle seconds with empty queue (0 = stay) |
 | `AUTO_ANSWER_CALLS` | answer incoming DM calls and stream the caller's queue |
+| `AUDIO_PRESET` | call-audio quality preset, default `music-hd` (CELT-FB 48 kHz mono 64k — the library's speech default sounds muffled for songs). Presets: `speech`, `speech-hd`, `music`, `music-plus`, `music-stereo`, `music-hd`, `music-hd-96`, `music-max`, `music-max-128`. Owner-overridable live via `!quality` (persisted in `data/db.json`, wins over this env) |
 | `YTDLP_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/yt-dlp[.exe]`, auto-downloaded by postinstall) |
 | `YT_COOKIES_URLS` | comma-separated gist raw `cookies.txt` links (logged-in youtube.com exports); merged into `data/cookies.txt` and passed to yt-dlp via `--cookies` at boot / 6h / `!ytcookies` / on sign-in failure retries |
 | *(hardcoded)* TV list | AlexaxMusic's `tv-channels.json` URL is hardcoded in `src/tv.js`; the list auto-refreshes every 30 minutes in the background (stale list served if a refresh fails) |

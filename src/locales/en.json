@@ -1,7 +1,7 @@
 {
   "start_pm": "Hey {name}!\nThis is *{bot}* — a WhatsApp voice/video call music streaming bot.\n\nStart a voice chat in a group, add me to it, then send !play <song name or YouTube link>.\n\nCommands: !play !vplay !queue !pause !resume !skip !stop !radio !tv !help",
   "start_gp": "*{bot}* is here!\n\nStart a group voice/video chat first, then:\n!play <song name | YouTube link>\n!vplay <song name | YouTube link> — video call\n!help — all commands",
-  "help_menu": "*{bot}* — commands\n\n*Music (group voice chat must be running)*\n!play <query|url> — play audio in the voice chat\n!playforce / !play -f <query> — play this next, right now\n!vplay [same] — stream as video call\n!seek <sec> / !seekback <sec> — seek forward/back\n\n*Queue & controls*\n!queue — current + upcoming tracks\n!pause !resume !skip (or !next)\n!remove <n> — remove upcoming track #n\n!shuffle — shuffle upcoming tracks\n!stop (or !end / !leave) — stop and leave the call\n\n*1:1 calls*\n!callme — bot calls you and streams your queue\n!call <number> <query> — bot calls a number and plays\n(!play in this chat queues songs and rings you — accept the call to listen)\n\n*Live*\n!radio — station list · !radio <number|name>\n!247 — 24/7 K-Pop radio\n!tv — TV channel list · !tv <search text>\n\n*Downloads (as files, not calls)*\n!song <query|url> — audio file\n!video <query|url> — video file\n!search <query> — search YouTube\n\n*Info*\n!ping — bot status · !stats — usage stats\n!activevc — chats the bot is streaming in\n\n*Admins (group admins / auth users)*\n!auth / !unauth — allow a user to control playback\n!playmode admin|off — admins-only playback\n!settings — playback settings\n!lang <en|si> — bot language\n\n*Owner/sudo* — !addsudo !blacklist !logs !restart !ytcookies !doctor\n\nPrefix: {prefix} (both {prefix_list} work)",
+  "help_menu": "*{bot}* — commands\n\n*Music (group voice chat must be running)*\n!play <query|url> — play audio in the voice chat\n!playforce / !play -f <query> — play this next, right now\n!vplay [same] — stream as video call\n!seek <sec> / !seekback <sec> — seek forward/back\n\n*Queue & controls*\n!queue — current + upcoming tracks\n!pause !resume !skip (or !next)\n!remove <n> — remove upcoming track #n\n!shuffle — shuffle upcoming tracks\n!stop (or !end / !leave) — stop and leave the call\n\n*1:1 calls*\n!callme — bot calls you and streams your queue\n!call <number> <query> — bot calls a number and plays\n(!play in this chat queues songs and rings you — accept the call to listen)\n\n*Live*\n!radio — station list · !radio <number|name>\n!247 — 24/7 K-Pop radio\n!tv — TV channel list · !tv <search text>\n\n*Downloads (as files, not calls)*\n!song <query|url> — audio file\n!video <query|url> — video file\n!search <query> — search YouTube\n\n*Info*\n!ping — bot status · !stats — usage stats\n!activevc — chats the bot is streaming in\n\n*Admins (group admins / auth users)*\n!auth / !unauth — allow a user to control playback\n!playmode admin|off — admins-only playback\n!settings — playback settings\n!lang <en|si> — bot language\n\n*Owner/sudo* — !addsudo !blacklist !logs !restart !ytcookies !quality !doctor\n\nPrefix: {prefix} (both {prefix_list} work)",
   "pinging": "Pinging…",
   "ping_pong": "*Pong!*\nLatency: {latency}ms\nUptime: {uptime}\nCPU: {cpu}%\nRAM: {ram}%\nDisk: {disk}%\nCall transport: {transport}",
   "not_playing": "Nothing is playing right now. Use !play <song> first.",
@@ -97,7 +97,7 @@
   "sudo_owner": "Owner: {owner}",
   "playmode_on": "Admin-only playback *on* for this group.",
   "playmode_off": "Admin-only playback *off* — everyone can play.",
-  "settings_text": "*Settings — {group}*\nPlay mode: {playmode}\nDelete command messages: {cmddelete}\nLanguage: {lang}\n\n!playmode admin|off · !cmddelete on|off · !lang en|si",
+  "settings_text": "*Settings — {group}*\nPlay mode: {playmode}\nDelete command messages: {cmddelete}\nLanguage: {lang}\nAudio quality: {audio}\n\n!playmode admin|off · !cmddelete on|off · !lang en|si",
   "cmddelete_on": "Command messages will be deleted after use (best effort).",
   "cmddelete_off": "Command messages will be kept.",
   "lang_choose": "Choose a language with !lang <code>:\n{langs}\nCurrent: {current}",
@@ -124,5 +124,11 @@
   "download_failed_auth": "Download failed.\n{error}\n\n🍪 YouTube rejected or expired the signed-in cookies session. As owner: update the cookies.txt at your YT_COOKIES_URLS gist links, then !ytcookies to refresh.\n(!doctor shows the cookie state the bot sees.)",
   "group_only_vc": "Voice-chat commands work in groups. In this chat, !play queues songs for a 1:1 call — send !callme when you're ready.",
   "processing": "Working on it…",
-  "ytdlp_missing": "yt-dlp binary not found in ./bin.\nInstall it with: npm install (auto-download) or npm run setup:ytdlp\nRelease: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12"
+  "ytdlp_missing": "yt-dlp binary not found in ./bin.\nInstall it with: npm install (auto-download) or npm run setup:ytdlp\nRelease: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12",
+  "quality_source_owner": "set by owner via !quality",
+  "quality_source_config": "from .env / default",
+  "quality_list": "🎚️ *Call audio quality*\nCurrent preset: *{preset}* ({source})\n\nPresets:\n{list}\n\nOwner: `!quality <name>` switches (applies from the next queued track).\n`!quality reset` goes back to the .env/default preset.",
+  "quality_set": "✅ Audio preset set to *{preset}* — applies from the next track queued.",
+  "quality_reset": "✅ Audio preset reset to the configured default *{preset}*.",
+  "quality_invalid": "Unknown audio preset \"{preset}\".\nValid presets: {list}"
 }

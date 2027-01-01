@@ -25,6 +25,7 @@ const sources = require('./sources');
 const radioMod = require('./radio');
 const tvMod = require('./tv');
 const { formatDuration, uptimeText, truncate, escMd, sleep } = require('./util');
+const { AUDIO_PRESETS, isKnownAudioPreset } = require('./player');
 
 const VIDEO_PRESETS = ['144p', '240p', '360p', '480p', '720p', '1080p'];
 const ADMIN_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -1160,6 +1161,37 @@ const HANDLERS = {
     await ctx.reply(text);
   },
 
+  /**
+   * !quality [preset|list|reset] — call-audio quality preset.
+   * No arg: show the current preset + all presets (anyone).
+   * Owner: `!quality <preset>` switches (persisted in the store,
+   * applies from the next queued track), `!quality reset` clears the
+   * owner override so the .env/default preset wins again.
+   */
+  async quality(ctx) {
+    const { store } = ctx.runtime;
+    const arg = (ctx.args || '').trim().toLowerCase();
+    const current =
+      ctx.runtime.players?.currentAudioPreset?.() || store.getAudioPreset() || config.audioPreset;
+    const source = store.getAudioPreset() ? ctx.t('quality_source_owner') : ctx.t('quality_source_config');
+    if (!arg || arg === 'list' || arg === 'show') {
+      const list = Object.entries(AUDIO_PRESETS)
+        .map(([name, desc]) => `- ${name}: ${desc}`)
+        .join('\n');
+      return ctx.reply(ctx.t('quality_list', { preset: current, source, list }));
+    }
+    if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
+    if (arg === 'reset' || arg === 'default') {
+      store.setAudioPreset(null);
+      return ctx.reply(ctx.t('quality_reset', { preset: config.audioPreset }));
+    }
+    if (!isKnownAudioPreset(arg)) {
+      return ctx.reply(ctx.t('quality_invalid', { preset: arg, list: Object.keys(AUDIO_PRESETS).join(', ') }));
+    }
+    store.setAudioPreset(arg);
+    await ctx.reply(ctx.t('quality_set', { preset: arg }));
+  },
+
   async settings(ctx) {
     const { store } = ctx.runtime;
     await ctx.reply(
@@ -1168,6 +1200,8 @@ const HANDLERS = {
         playmode: store.getPlayMode(ctx.chatJid) ? ctx.t('playmode_on') : ctx.t('playmode_off'),
         cmddelete: store.getCmdDelete(ctx.chatJid) ? 'on' : 'off',
         lang: store.getLang(ctx.chatJid),
+        audio:
+          ctx.runtime.players?.currentAudioPreset?.() || store.getAudioPreset() || config.audioPreset,
       })
     );
   },
@@ -1426,6 +1460,8 @@ const ALIASES = {
   exec: 'eval',
   ytdl: 'song',
   dl: 'song',
+  audioquality: 'quality',
+  preset: 'quality',
 };
 
 // blacklist handler distinguishes unblacklist/whitelist by ctx._cmd; keep the

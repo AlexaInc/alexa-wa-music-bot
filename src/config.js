@@ -118,6 +118,10 @@ const config = {
   videoPlay: envBool('VIDEO_PLAY', true),
   autoEndIdleSec: envInt('AUTO_END_IDLE_SEC', 0),
   autoAnswerCalls: envBool('AUTO_ANSWER_CALLS', false),
+  // Call-audio quality preset (baileys-mod streamAudio/append audioQuality).
+  // Default 'music-hd'; owner can override live with !quality (persisted
+  // in the store, which wins over this env value).
+  audioPreset: (process.env.AUDIO_PRESET || process.env.CALL_AUDIO_PRESET || 'music-hd').trim().toLowerCase(),
   rejectIncomingCalls: envBool('REJECT_INCOMING_CALLS', false),
   startImg: process.env.START_IMG || '',
   pingImg: process.env.PING_IMG || '',

@@ -36,5 +36,11 @@
   "ping_pong": "*Pong!*\nLatency: {latency}ms\nUptime: {uptime}\nCPU: {cpu}%\nRAM: {ram}%\nDisk: {disk}%\nCall transport: {transport}",
   "processing": "කරමින්…",
   "download_failed_auth": "Download failed.\n{error}\n\n🍪 YouTube එකෙන් signed-in cookies session එක ප්‍රතික්ෂේප කළා හරි කාලය ඉවර වුණා. Owner විදියට: YT_COOKIES_URLS gist links වල cookies.txt update කරලා !ytcookies කරන්න.\n(!doctor එකේ botට පේන cookie state එක බලන්න.)",
-  "doctor_ytdlp": "yt-dlp: {status}"
+  "doctor_ytdlp": "yt-dlp: {status}",
+  "quality_source_owner": "owner විසින් !quality එකෙන් සැකසුවා",
+  "quality_source_config": ".env / default එකෙන්",
+  "quality_list": "🎚️ *Call audio quality*\nදැන් preset එක: *{preset}* ({source})\n\nPresets:\n{list}\n\nOwner: `!quality <name>` තිබ්බොත් මාරු වෙනවා (ඊළඟ queue වෙන track එකේ ඉඳන්).\n`!quality reset` = .env/default preset එකට යනවා.",
+  "quality_set": "✅ Audio preset එක *{preset}* කියලා සැකසුවා — ඊළඟ queue වෙන track එකේ ඉඳන් අදාළ වෙනවා.",
+  "quality_reset": "✅ Audio preset එක configured default එකට (*{preset}*) reset කළා.",
+  "quality_invalid": "දන්නෙ නැති audio preset එකක් \"{preset}\".\nතියෙන presets: {list}"
 }
