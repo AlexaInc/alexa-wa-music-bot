@@ -22,7 +22,7 @@ const pino = require('pino');
 const { config, toNumberId } = require('./config');
 const { Store } = require('./store');
 const i18n = require('./i18n');
-const lunyx = require('./lunyx');
+const ytdlp = require('./ytdlp');
 const sources = require('./sources');
 const tvMod = require('./tv');
 const { PlayerManager } = require('./player');
@@ -39,14 +39,14 @@ const logger = pino(
   { level: config.logLevel },
   pino.multistream([{ stream: process.stdout }, { stream: logStream }])
 );
-lunyx.setLogger(logger);
+ytdlp.setLogger(logger);
 sources.setLogger(logger);
 tvMod.setLogger(logger);
 // Hardcoded TV list: prime now, auto-refresh every 30 minutes in background.
 tvMod.startAutoRefresh();
-// Gist cookie links (YT_COOKIES_URLS): prime lunyx-dl's cookies.txt now,
+// Gist cookie links (YT_COOKIES_URLS): prime yt-dlp's cookies.txt now,
 // then refresh every 6h (no-op when no links configured).
-lunyx.startCookiesAutoRefresh();
+ytdlp.startCookiesAutoRefresh();
 
 const USE_PAIRING = process.argv.includes('--pairing') || config.pairing;
 
@@ -109,9 +109,9 @@ runtime.players = new PlayerManager(null, {
 
 async function runDoctor() {
   console.log(`\n=== ${config.botName} doctor ===\n`);
-  const d = await lunyx.doctor();
-  console.log(`lunyx-dl : ${d.ok ? `OK  ${d.version}  (${d.bin})` : `FAIL (${d.bin}) ${d.version || ''}`}`);
-  if (!d.ok) console.log('           install: npm run setup:lunyx   then: npm run lunyx:login');
+  const d = await ytdlp.doctor();
+  console.log(`yt-dlp : ${d.ok ? `OK  ${d.version}  (${d.bin})` : `FAIL (${d.bin}) ${d.version || ''}`}`);
+  if (!d.ok) console.log('           install: npm install (auto-download) or npm run setup:ytdlp');
 
   const ffP = spawn('ffmpeg', ['-version']);
   const ffLine = await new Promise((res) => {
@@ -222,9 +222,9 @@ async function start() {
       if (sock.user?.lid) runtime._botLid = toNumberId(sock.user.lid);
       logger.info(`✅ ${config.botName} online as ${sock.user?.name || sock.user?.id || '?'}`);
       logger.info('[wa] Start a group voice/video chat, add the bot, then send !play <song>');
-      const d = lunyx.doctor();
+      const d = ytdlp.doctor();
       d.then((r) => {
-        if (!r.ok) logger.warn(`[lunyx] binary check failed (${r.bin}) — run: npm run setup:lunyx && npm run lunyx:login`);
+        if (!r.ok) logger.warn(`[ytdlp] binary check failed (${r.bin}) — run: npm run setup:ytdlp`);
       }).catch(() => {});
     }
     if (connection === 'close') {
@@ -394,7 +394,7 @@ if (process.argv.includes('--doctor')) {
     process.exit(1);
   });
 } else {
-  logger.info(`[${config.botName}] starting… (lunyx-dl: ${lunyx.lunyxBinPath()})`);
+  logger.info(`[${config.botName}] starting… (yt-dlp: ${ytdlp.ytdlpBinPath()})`);
   start().catch((e) => {
     logger.error(`[boot] fatal: ${e.stack || e.message}`);
     process.exit(1);

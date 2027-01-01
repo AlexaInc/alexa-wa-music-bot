@@ -20,7 +20,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { config, toNumberId, isOwnerIdentity, isSudoEnvIdentity } = require('./config');
 const i18n = require('./i18n');
-const lunyx = require('./lunyx');
+const ytdlp = require('./ytdlp');
 const sources = require('./sources');
 const radioMod = require('./radio');
 const tvMod = require('./tv');
@@ -482,7 +482,7 @@ async function queueFromArg(ctx, player, rawArg, { video = false, force = false,
   if (!resolved) return null;
 
   if (resolved.playlist) {
-    // duration limits can't be checked (lunyx playlist has no metadata mode);
+    // duration limits can't be checked (ytdlp playlist has no metadata mode);
     // AlexaxMusic enriches from py_yt — we enrich via --info in background.
     const tracks = resolved.playlist;
     if (preset) for (const tr of tracks) tr.videoPreset = preset;
@@ -525,24 +525,13 @@ async function queueFromArg(ctx, player, rawArg, { video = false, force = false,
  * the held queue either way. Returns true when a call is ringing/starting.
  * Dial failures are only logged: the queue stays held and !callme retries.
  */
-/** Human-readable lunyx-dl session state from lunyx.sessionInfo(). */
-function lunyxSessionText(si) {
+/** Human-readable yt-dlp cookie-session state from ytdlp.sessionInfo(). */
+function ytSessionText(si) {
   const links = si.cookiesLinks ? `; ${si.cookiesLinks} cookie link(s) configured` : '';
-  if (si.hasCookies) {
-    return `signed in via cookies.txt${links}`;
-  }
-  if (!si.hasCredentials) {
-    return si.cookiesLinks
-      ? `no session cookie yet — refresh with !ytcookies${links}`
-      : 'no sign-in saved — run !ytlogin (owner)';
-  }
-  const access =
-    si.accessExpiresInSec == null
-      ? 'no access token'
-      : si.accessExpiresInSec > 0
-        ? `access token expires in ${Math.round(si.accessExpiresInSec / 60)}m`
-        : 'access token EXPIRED (will refresh)';
-  return `signed in (refresh token ${si.hasRefreshToken ? 'yes' : 'NO'}, ${access}; web cookies none — minting failed (badauth?)${links})`;
+  if (si.hasCookies) return `signed in via cookies.txt (${si.cookieCount} cookies${links})`;
+  return si.cookiesLinks
+    ? `no cookies.txt yet — refresh with !ytcookies${links}`
+    : 'no cookies — downloads run anonymous (set YT_COOKIES_URLS gist links)';
 }
 
 function kickDmDial(ctx, player, video) {
@@ -613,16 +602,15 @@ async function doPlay(ctx, { video = false, force = false } = {}) {
       await status.edit(e.message);
       return;
     }
-    if (e instanceof lunyx.LunyxError) {
-      // badauth = signed in, but Google rejected minting the web session
-      // from the stored token — needs the auth-specific guidance, not the
-      // generic "please log in" tip (the owner already logged in!).
+    if (e instanceof ytdlp.YtdlpError) {
+      // needsLogin = YouTube wants a signed-in session (bot-check or the
+      // cookies expired) — auth-specific guidance, not the generic tip.
       await status.edit(
-        t(e.badauth ? 'download_failed_auth' : 'download_failed', {
+        t(e.needsLogin ? 'download_failed_auth' : 'download_failed', {
           error: truncate(e.message, 400),
         })
       );
-      ctx.runtime.logger.warn?.(`[play] lunyx failed: ${e.message}`);
+      ctx.runtime.logger.warn?.(`[play] ytdlp failed: ${e.message}`);
       return;
     }
     throw e;
@@ -984,7 +972,7 @@ const HANDLERS = {
   async search(ctx) {
     if (!ctx.args) return ctx.reply(ctx.t('song_usage'));
     const status = await ctx.sendStatus(ctx.t('play_searching'));
-    const results = await lunyx.search(ctx.args, config.searchCount).catch(() => []);
+    const results = await ytdlp.search(ctx.args, config.searchCount).catch(() => []);
     if (!results.length) {
       await status.edit(ctx.t('search_no_results', { query: truncate(ctx.args, 60) }));
       return;
@@ -1016,9 +1004,9 @@ const HANDLERS = {
     if (ctx.isSudo()) {
       const mem = process.memoryUsage();
       text += `\nRAM: ${(mem.rss / 1048576).toFixed(1)}MB · Node ${process.version} · ${os.platform()} ${os.arch()}`;
-      text += `\nlunyx-dl: ${lunyx.lunyxBinPath()}`;
-      const si = lunyx.sessionInfo();
-      text += `\nlunyx session: ${lunyxSessionText(si)} (${si.configDir})`;
+      text += `\nyt-dlp: ${ytdlp.ytdlpBinPath()}`;
+      const si = ytdlp.sessionInfo();
+      text += `\nytdlp session: ${ytSessionText(si)} (${si.configDir})`;
     }
     await ctx.reply(text);
   },
@@ -1124,63 +1112,16 @@ const HANDLERS = {
   },
 
   /**
-   * !ytlogin — owner-only: start the lunyx-dl Google sign-in (device flow)
-   * without leaving WhatsApp. The bot replies with the google.com/device
-   * URL + code; the owner approves on any browser, and the bot confirms
-   * here once lunyx-dl holds a session. (Replaces the removed !broadcast:
-   * WhatsApp flags mass-broadcast accounts, so that command is gone.)
-   */
-  async ytlogin(ctx) {
-    if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
-    const { sock, logger } = ctx.runtime;
-    const current = lunyx.loginState();
-    if (current.running) {
-      return ctx.reply(
-        ctx.t('ytlogin_in_progress', {
-          code: current.code || '…',
-          url: current.url || 'https://www.google.com/device',
-          minutes: Math.max(1, Math.round((Date.now() - current.startedAt) / 60000)),
-        })
-      );
-    }
-    const { promise, ready } = lunyx.startLogin();
-    promise
-      .then(({ ok, state }) => {
-        // lunyx-dl exits 0 even when the OAuth→web-session bridge fails
-        // ("Google tokens stored (OAuthLogin HTTP 403: Error=badauth)…") —
-        // the refresh token is saved but no usable session was minted, so
-        // downloads will keep failing with badauth until fixed.
-        const bridgeFailed = (state.lines || []).some((l) => l.includes('Google tokens stored'));
-        const text = bridgeFailed
-          ? ctx.t('ytlogin_bridge_failed')
-          : ok
-            ? ctx.t('ytlogin_done')
-            : ctx.t('ytlogin_failed', { error: truncate(state.error || 'login failed', 300) });
-        sock.sendMessage(ctx.chatJid, { text }).catch(() => {});
-        logger.info?.(`[ytlogin] flow finished ok=${ok}`);
-      })
-      .catch(() => {});
-    const st = await ready.catch(() => lunyx.loginState());
-    if (st.code) {
-      return ctx.reply(ctx.t('ytlogin_started', { code: st.code, url: st.url || 'https://www.google.com/device' }));
-    }
-    if (st.error) {
-      return ctx.reply(ctx.t('ytlogin_failed', { error: truncate(st.error, 300) }));
-    }
-    return ctx.reply(ctx.t('ytlogin_waiting', { url: st.url || 'https://www.google.com/device' }));
-  },
-
-  /**
-   * !ytlogout — owner-only: delete the lunyx-dl session files
-   * (credentials.json + cookies.txt). Use when the stored sign-in is
-   * stale/rejected (badauth): clears the poisoned token so the next
-   * !ytlogin writes a fresh one, or runs anonymous if preferred.
+   * !ytlogout — owner-only: delete the yt-dlp cookies file (and any
+   * legacy lunyx-dl session files). Use when the stored cookies are
+   * stale/rejected: the next !ytcookies (gist links) writes fresh ones,
+   * or downloads run anonymous if preferred.
    */
   async ytlogout(ctx) {
     if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
     let result;
     try {
-      result = lunyx.clearSession();
+      result = ytdlp.clearSession();
     } catch (e) {
       return ctx.reply(ctx.t('ytlogout_failed', { error: truncate(e.message, 200) }));
     }
@@ -1196,12 +1137,12 @@ const HANDLERS = {
    * !ytcookies — owner-only: (re)download the signed-in YouTube session
    * from the configured cookie links (YT_COOKIES_URLS in .env — gist
    * raw cookies.txt URLs, comma-separated), merge them, and import as
-   * lunyx-dl's cookies.txt. Also runs automatically at boot, every 6h,
+   * yt-dlp's cookies.txt. Also runs automatically at boot, every 6h,
    * and when a download fails sign-in checks.
    */
   async ytcookies(ctx) {
     if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
-    const res = await lunyx
+    const res = await ytdlp
       .refreshCookiesFromUrls({ force: true })
       .catch((e) => ({ ok: false, reason: 'error', error: e.message, failed: [] }));
     if (!res.ok) {
@@ -1331,10 +1272,10 @@ const HANDLERS = {
   async doctor(ctx) {
     if (!ctx.isSudo()) return ctx.reply(ctx.t('sudo_only'));
     const lines = [ctx.t('doctor_title')];
-    const d = await lunyx.doctor().catch((e) => ({ ok: false, version: e.message }));
-    lines.push(ctx.t('doctor_lunyx', { status: d.ok ? `${d.version} (${d.bin})` : `NOT WORKING — ${d.version || 'missing'} · run: npm run setup:lunyx` }));
-    const si = lunyx.sessionInfo();
-    lines.push(ctx.t('doctor_lunyx_session', { status: lunyxSessionText(si), dir: si.configDir }));
+    const d = await ytdlp.doctor().catch((e) => ({ ok: false, version: e.message }));
+    lines.push(ctx.t('doctor_ytdlp', { status: d.ok ? `${d.version} (${d.bin})` : `NOT WORKING — ${d.version || 'missing'} · run: npm run setup:ytdlp` }));
+    const si = ytdlp.sessionInfo();
+    lines.push(ctx.t('doctor_ytdlp_session', { status: ytSessionText(si), dir: si.configDir }));
     // ffmpeg: system first, then ffmpeg-static bundled with baileys-mod
     let ff = null;
     const ffCandidates = [process.env.FFMPEG_PATH, 'ffmpeg', path.join(config.root, 'node_modules', 'ffmpeg-static', 'ffmpeg')];
@@ -1432,7 +1373,7 @@ async function sendDownload(ctx, video) {
     }
   };
   try {
-    const res = await lunyx.downloadForSend(ctx.args, { video, onProgress });
+    const res = await ytdlp.downloadForSend(ctx.args, { video, onProgress });
     if (!res) {
       await status.edit(t('search_no_results', { query: truncate(ctx.args, 60) }));
       return;
@@ -1453,11 +1394,9 @@ async function sendDownload(ctx, video) {
   } catch (e) {
     runtime.logger.warn?.(`[download] failed: ${e.message}`);
     const hint =
-      e instanceof lunyx.LunyxError && e.badauth
-        ? '\nYour lunyx-dl session was rejected by Google (badauth) — owner: !ytlogin again, or !ytlogout + !ytlogin. !doctor shows session state.'
-        : e instanceof lunyx.LunyxError && e.needsLogin
-          ? '\nTip: npm run lunyx:login (or !ytlogin as owner)'
-          : '';
+      e instanceof ytdlp.YtdlpError && e.needsLogin
+        ? '\n🍪 YouTube wants sign-in — owner: update the cookies at your YT_COOKIES_URLS gist links, then !ytcookies. !doctor shows cookie state.'
+        : '';
     await status.edit(t('file_send_failed', { error: truncate(e.message, 300) }) + hint);
   }
 }

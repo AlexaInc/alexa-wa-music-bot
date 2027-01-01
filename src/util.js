@@ -59,7 +59,7 @@ function clamp(n, lo, hi) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Download semaphore: caps how many lunyx-dl processes run at once. */
+/** Download semaphore: caps how many yt-dlp processes run at once. */
 class Semaphore {
   constructor(max) {
     this.max = Math.max(1, max);

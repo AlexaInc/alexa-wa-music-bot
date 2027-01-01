@@ -1,7 +1,7 @@
 {
   "name": "alexa-wa-music-bot",
   "version": "1.0.0",
-  "description": "WhatsApp voice/video call streaming music bot — WhatsApp port of AlexaInc/AlexaxMusic (Telegram pytgcalls bot), built on @alexainc/baileys-mod call media + lunyx-dl YouTube backend",
+  "description": "WhatsApp voice/video call streaming music bot — WhatsApp port of AlexaInc/AlexaxMusic (Telegram pytgcalls bot), built on @alexainc/baileys-mod call media + yt-dlp YouTube backend",
   "main": "src/index.js",
   "license": "MIT",
   "keywords": [
@@ -19,10 +19,9 @@
     "start": "node src/index.js",
     "start:pairing": "node src/index.js --pairing",
     "doctor": "node src/index.js --doctor",
-    "setup:lunyx": "node scripts/install-lunyx.mjs",
-    "lunyx:login": "node scripts/lunyx-login.mjs",
+    "setup:ytdlp": "node scripts/install-ytdlp.mjs",
     "test": "node --test test/",
-    "postinstall": "node scripts/install-lunyx.mjs --postinstall"
+    "postinstall": "node scripts/install-ytdlp.mjs --postinstall"
   },
   "dependencies": {
     "@alexainc/baileys-mod": "github:AlexaInc/baileys-mod",

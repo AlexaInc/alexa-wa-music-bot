@@ -19,8 +19,8 @@ RUN npm install --omit=dev --no-audit --no-fund
 COPY src ./src
 COPY scripts ./scripts
 
-# Pinned lunyx-dl v1.0.0 release binary (SHA-256 verified).
-RUN node scripts/install-lunyx.mjs
+# Pinned yt-dlp release binary (SHA-256 verified; also runs via postinstall).
+RUN node scripts/install-ytdlp.mjs
 
 RUN mkdir -p auth_state data downloads bin
 VOLUME ["/app/auth_state", "/app/data", "/app/downloads"]

@@ -4,7 +4,7 @@ WhatsApp **voice/video-call streaming music bot** — a port of
 [AlexaInc/AlexaxMusic](https://github.com/AlexaInc/AlexaxMusic) (the Telegram
 `pytgcalls` streaming bot) to WhatsApp, built on
 [@alexainc/baileys-mod](https://github.com/AlexaInc/baileys-mod) call media
-with [lunyx-dl](https://github.com/AlexaInc/lunyx-dl) as the YouTube backend.
+with [yt-dlp](https://github.com/yt-dlp/yt-dlp) as the YouTube backend.
 
 > ⚠️ **Warning:** Automating WhatsApp (especially calls) can get the number
 > restricted/banned. Use a **throwaway number** for the bot account — same
@@ -16,7 +16,7 @@ with [lunyx-dl](https://github.com/AlexaInc/lunyx-dl) as the YouTube backend.
 WhatsApp messages ──► commands.js ──► player.js ──► baileys-mod WACallMediaSession (native queue mode)
                         │                │                    ▲ append/seek/pause, MLow encoding
                         │                │                    │
-                        └──► sources.js ─┴──► lunyx-dl ──► YouTube (search / info / download, cached in downloads/)
+                        └──► sources.js ─┴──► yt-dlp ──► YouTube (search / info / download, cached in downloads/)
                         └──► radio.js / tv.js ──► direct HLS/MP3 streams (44 SL radio stations, 6,800+ TV channels)
 ```
 
@@ -37,10 +37,12 @@ WhatsApp messages ──► commands.js ──► player.js ──► baileys-mo
   (input-seek resume), FIFO queueing and `trackStart`/`queueUpdate` events.
   The bot keeps a metadata mirror of the queue for `!queue`, `!remove`,
   `!shuffle` (implemented as clear + re-append on the native queue).
-- **YouTube:** [lunyx-dl v1.0.0](https://github.com/AlexaInc/lunyx-dl/releases/tag/v1.0.0)
-  (Go InnerTube downloader, embedded ffmpeg/ejs solver) — no yt-dlp, no
-  cookies file. Search, `--info` metadata, audio (opus) and video downloads
-  with progress reporting, a per-video-id cache and download de-duplication.
+- **YouTube:** [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)
+  (pinned release binary, SHA-256 verified at install). Search (flat JSON),
+  full metadata, audio (opus via ffmpeg-static) and video downloads with
+  progress reporting, a per-video-id cache and download de-duplication.
+  When YouTube demands sign-in (bot checks), yt-dlp runs with a merged
+  `cookies.txt` from your `YT_COOKIES_URLS` gist links (see Troubleshooting).
 
 ## Requirements
 
@@ -57,23 +59,24 @@ WhatsApp messages ──► commands.js ──► player.js ──► baileys-mo
 git clone <this repo> alexa-wa-music-bot && cd alexa-wa-music-bot
 
 # 1. dependencies (baileys-mod comes from GitHub, it is not on npm).
-#    The postinstall hook automatically downloads the pinned lunyx-dl
-#    v1.0.0 binary into ./bin (SHA-256 verified) as part of npm install.
+#    The postinstall hook automatically downloads the pinned yt-dlp
+#    binary (+ deno JS runtime for its challenge solver) into ./bin
+#    (SHA-256 verified) as part of npm install.
 npm install
 
 # 2. (only if the postinstall download failed, e.g. you were offline)
-npm run setup:lunyx
+npm run setup:ytdlp
 
-# 3. Google sign-in for lunyx-dl (once; mints a session automatically)
-npm run lunyx:login        # open google.com/device, enter the code
-
-# 4. configure
+# 3. configure
 cp .env.example .env       # set OWNER_NUMBER, optionally WA_NUMBER
+#    YouTube bot-checks usually need signed-in cookies: export
+#    cookies.txt from your logged-in youtube.com browser session to
+#    gist(s) and set YT_COOKIES_URLS=<raw gist links, comma-separated>.
 
-# 5. environment check (no WhatsApp login)
+# 4. environment check (no WhatsApp login)
 npm run doctor
 
-# 6. run — scan the QR with the bot number's WhatsApp
+# 5. run — scan the QR with the bot number's WhatsApp
 npm start
 #    …or pairing-code login instead of QR:
 # npm run start:pairing   (needs WA_NUMBER in .env)
@@ -105,7 +108,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!call <number>` / `!vcall` | bot calls a number (sudo/owner) |
 | `!radio [n\|name]` / `!247` | the 44 Sri Lankan stations ported from AlexaxMusic (`!radio` lists them) |
 | `!tv [search]` | stream HLS TV channels from AlexaxMusic's `tv-channels.json` (6,800+) |
-| `!search <query>` | show lunyx-dl search results |
+| `!search <query>` | show yt-dlp search results |
 | `!song <query\|url>` / `!video <...>` | download & send the file in chat (no call) |
 | `!stats` | bot + player statistics |
 | `!activevc` (alias `!ac`) | list groups with active voice chats (sudo) |
@@ -113,9 +116,8 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!admincache` (alias `!reload`) | refresh cached group admins |
 | `!blacklist` / `!unblacklist` (+ optional `@user`) | sudo: block a chat or user |
 | `!addsudo` `!delsudo` `!listsudo` | owner-managed sudo list |
-| `!ytlogin` | owner: lunyx-dl Google sign-in (device code) from chat — no shell needed |
-| `!ytlogout` | owner: delete the lunyx-dl session files (fix stale/badauth sessions) |
-| `!ytcookies` | owner: refresh the signed-in session from the `YT_COOKIES_URLS` gist links (merged into lunyx-dl's cookies.txt; also auto at boot, every 6h, and on sign-in failures) |
+| `!ytlogout` | owner: delete the yt-dlp cookies file (fix stale/expired cookie sessions) |
+| `!ytcookies` | owner: refresh the signed-in session from the `YT_COOKIES_URLS` gist links (merged into data/cookies.txt; also auto at boot, every 6h, and on sign-in failures) |
 | ~~`!broadcast`~~ | **removed on purpose** — WhatsApp flags/bans mass-broadcast accounts |
 | `!settings` | show this group's settings |
 | `!playmode` | toggle admin-only play per group |
@@ -125,7 +127,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!logs` (reply to a message) | DM yourself the bot log tail |
 | `!restart` | restart the process (clears download cache like AlexaxMusic) |
 | `!update` | `git pull` + restart (sudo) |
-| `!doctor` | in-chat environment report (lunyx, ffmpeg, baileys call methods) |
+| `!doctor` | in-chat environment report (yt-dlp, ffmpeg, baileys call methods) |
 | `!eval` / `!exec` | **intentionally not ported** — remote code execution over WhatsApp chat is not shipped |
 
 Permissions mirror AlexaxMusic: **sudo > auth-user > group admin**, with an
@@ -147,15 +149,15 @@ full annotated list. Key settings:
 | `DURATION_LIMIT_MIN` / `QUEUE_LIMIT` / `PLAYLIST_LIMIT` | AlexaxMusic defaults: 60 min / 20 / 20 |
 | `AUTO_END_IDLE_SEC` | leave the VC after idle seconds with empty queue (0 = stay) |
 | `AUTO_ANSWER_CALLS` | answer incoming DM calls and stream the caller's queue |
-| `LUNYX_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/lunyx-dl[.exe]`, auto-downloaded by postinstall) |
-| `YT_COOKIES_URLS` | comma-separated gist raw `cookies.txt` links (logged-in youtube.com exports); merged into lunyx-dl's session at boot / 6h / `!ytcookies` / on sign-in failure retries |
+| `YTDLP_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/yt-dlp[.exe]`, auto-downloaded by postinstall) |
+| `YT_COOKIES_URLS` | comma-separated gist raw `cookies.txt` links (logged-in youtube.com exports); merged into `data/cookies.txt` and passed to yt-dlp via `--cookies` at boot / 6h / `!ytcookies` / on sign-in failure retries |
 | *(hardcoded)* TV list | AlexaxMusic's `tv-channels.json` URL is hardcoded in `src/tv.js`; the list auto-refreshes every 30 minutes in the background (stale list served if a refresh fails) |
 | `LOGGER_CHAT_JID` | chat that receives now-playing logs |
 | `PORT` | if set, serves `GET /health` (JSON status) |
 
 ## Deployment notes
 
-- **Docker:** a `Dockerfile` is included (installs ffmpeg, verifies lunyx-dl
+- **Docker:** a `Dockerfile` is included (installs ffmpeg, verifies yt-dlp
   by SHA-256, volumes for `auth_state/`, `data/`, `downloads/`). Remember
   `--network host` — call media is UDP and will not work behind typical
   Docker NAT port publishing.
@@ -174,13 +176,13 @@ src/index.js      entrypoint: login (QR/pairing), call events, health server, --
 src/commands.js   WhatsApp message router + all command handlers (AlexaxMusic plugins port)
 src/player.js     queue mirror synced to baileys-mod's native call queue; join/dial/answer
 src/sources.js    input classification (search/URL/file/stream/playlist) + track resolution
-src/lunyx.js      lunyx-dl wrapper: search/info/download/playlist, cache, progress
+src/ytdlp.js      yt-dlp wrapper: search/info/download/playlist, cache, progress, cookies
 src/radio.js      44 SL radio stations (ported from AlexaxMusic)
 src/tv.js         TV channel list fetch/search (AlexaxMusic tv-channels.json)
 src/store.js      JSON store: sudoers, blacklist, auth users, per-group settings/lang
 src/i18n.js + src/locales/{en,si}.json
 src/config.js     env config (port of AlexaxMusic config.py)
-scripts/          install-lunyx.mjs (pinned v1.0.0 + SHA-256), lunyx-login.mjs
+scripts/          install-ytdlp.mjs (pinned yt-dlp + deno binaries, SHA-256 verified)
 test/bot.test.js  unit tests (parsers, store, queue mirror) — run: npm test
 ```
 
@@ -188,7 +190,7 @@ test/bot.test.js  unit tests (parsers, store, queue mirror) — run: npm test
 
 ```bash
 npm test          # offline unit tests
-npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys)
+npm run doctor    # live environment verification (yt-dlp binary, ffmpeg, baileys)
 ```
 
 ## Troubleshooting
@@ -196,25 +198,16 @@ npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys
 - **`!play` says no active voice chat** — start a group voice/video chat
   first and add the bot to the group; WhatsApp calls must be started by a
   human. `!join` joins an already-active one.
-- **Downloads fail / "bot check"** — run `npm run lunyx:login` once (or
-  `!ytlogin` from the owner chat) so
-  lunyx-dl has a Google session; `!doctor` and `npm run doctor` report
-  binary problems precisely.
-- **"OAuthLogin HTTP 403: Error=badauth"** — you *are* signed in (the bot
-  found your refresh token), but Google rejected converting it into web
-  session cookies: the access token in `~/.config/lunyx-dl/credentials.json`
-  is stale (Google-side) or the minting bridge is blocked from your server
-  IP. Fixes, in order: `!ytlogin` again (fresh token); `!ytlogout` then
-  `!ytlogin`; or delete just `access_token`/`expiry` from
-  `credentials.json` to force a refresh-token exchange. `!doctor` shows
-  the exact session files/expiry the bot sees. If minting stays blocked,
-  `!ytlogout` lets lunyx-dl fall back to anonymous downloads. The reliable
-  bypass: put browser-exported `cookies.txt` files (logged into
-  youtube.com) on gist links in `YT_COOKIES_URLS` (comma-separated,
-  multiple allowed) — the bot merges them into lunyx-dl's session at
-  boot / every 6h / on `!ytcookies`, no bridge involved. (Downloads also
-  auto-retry once after clearing a stale access token on badauth, and
-  again after a cookie-link refresh on sign-in failures.)
+- **Downloads fail / "Sign in to confirm you're not a bot"** — YouTube is
+  demanding a signed-in session from your server IP. The fix is cookies:
+  export `cookies.txt` from a browser logged into youtube.com (Netscape
+  format), host it as gist raw link(s), and set `YT_COOKIES_URLS` in `.env`
+  (comma-separated, multiple allowed). The bot merges them into
+  `data/cookies.txt` at boot / every 6h / on `!ytcookies`, passes them to
+  yt-dlp via `--cookies`, and auto-retries a failed download once after a
+  cookie refresh. `!doctor` shows how many cookies/links the bot sees;
+  `!ytlogout` deletes the stored cookies (downloads run anonymous again).
+  `npm run doctor` reports binary problems precisely.
 - **No audio in call** — check `npm run doctor` for ffmpeg, and the log for
   `[call-media]` errors from baileys-mod. MLow-profile peers are handled by
   baileys-mod's bundled encoder (see its `CALLS.md`).
@@ -227,5 +220,5 @@ npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys
   Telegram bot whose features, strings, stations and channel list are ported here
 - [AlexaInc/baileys-mod](https://github.com/AlexaInc/baileys-mod) — WhatsApp
   socket library with call media (see its `CALLS.md` documentation)
-- [AlexaInc/lunyx-dl](https://github.com/AlexaInc/lunyx-dl) — YouTube backend
-  (pinned release v1.0.0)
+- [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) — YouTube backend
+  (pinned release 2026.12.12, SHA-256 verified)

@@ -6,18 +6,18 @@
  *   Telegram: /play <query|yt-url|playlist> [-f] [reply-to-audio]
  *             -> yt.search() metadata -> queue -> yt.download() on play
  *   WhatsApp: !play <query|yt-url|playlist|direct-url> [-f]
- *             -> lunyx search/--info metadata -> queue -> lunyx download
+ *             -> ytdlp search/--info metadata -> queue -> ytdlp download
  *
  * A *Track* is the metadata object carried in the queue:
  *   { id, title, channel, duration, durationSec, url, thumbnail,
  *     kind: 'youtube-audio'|'youtube-video'|'direct'|'radio'|'tv'|'file',
  *     video, live, requestedBy, requestedByName, filePath, streamSource }
- * `filePath` is filled by ensurePlayable() (lunyx download) right before the
+ * `filePath` is filled by ensurePlayable() (ytdlp download) right before the
  * track is appended to the baileys-mod session queue. Live/direct tracks
  * stream in place (ffmpeg reads the URL — same as pytgcalls media streams).
  */
 const fs = require('fs');
-const lunyx = require('./lunyx');
+const ytdlp = require('./ytdlp');
 const { config } = require('./config');
 const { truncate } = require('./util');
 
@@ -54,7 +54,7 @@ function trackFromInfo(info, { video = false, requestedBy = '', requestedByName 
     duration: info.duration,
     durationSec: info.durationSec,
     url: info.url,
-    thumbnail: info.thumbnail || lunyx.thumbnailFor(info.id),
+    thumbnail: info.thumbnail || ytdlp.thumbnailFor(info.id),
     kind: video ? 'youtube-video' : 'youtube-audio',
     video,
     live: info.live,
@@ -96,14 +96,14 @@ const UNSUPPORTED_PAGE_HOSTS = [
 function classifyInput(arg) {
   const value = String(arg || '').trim();
   if (!value) return { type: 'empty' };
-  if (lunyx.isPlaylistUrl(value) && /^https?:\/\//i.test(value)) {
+  if (ytdlp.isPlaylistUrl(value) && /^https?:\/\//i.test(value)) {
     // A watch URL with &list= is a single video unless it's a pure playlist URL.
-    if (!lunyx.extractVideoId(value) || /youtube\.com\/playlist/.test(value)) {
+    if (!ytdlp.extractVideoId(value) || /youtube\.com\/playlist/.test(value)) {
       return { type: 'playlist', url: value };
     }
   }
   if (/^https?:\/\//i.test(value)) {
-    if (lunyx.isYouTubeUrl(value)) return { type: 'youtube', url: value };
+    if (ytdlp.isYouTubeUrl(value)) return { type: 'youtube', url: value };
     let host = '';
     try {
       host = new URL(value).hostname.toLowerCase();
@@ -113,7 +113,7 @@ function classifyInput(arg) {
     }
     return { type: 'direct', url: value };
   }
-  if (lunyx.VIDEO_ID_RE.test(value)) return { type: 'youtube', url: value };
+  if (ytdlp.VIDEO_ID_RE.test(value)) return { type: 'youtube', url: value };
   // local file path (owner testing with !play ./song.mp3 inside the bot host)
   if (/^[\w./\\~-]+\.(mp3|m4a|opus|ogg|wav|flac|mp4|mkv|webm|m3u8?)$/i.test(value) && fs.existsSync(value)) {
     return { type: 'file', path: value };
@@ -124,7 +124,7 @@ function classifyInput(arg) {
 /**
  * Resolve a !play argument to a queueable Track (metadata only; the media
  * file is fetched by ensurePlayable). For playlists, returns
- * { playlist: [Track...] } with files already downloaded by lunyx.
+ * { playlist: [Track...] } with files already downloaded by ytdlp.
  */
 async function resolvePlayInput(arg, { video = false, requestedBy = '', requestedByName = '' } = {}) {
   const c = classifyInput(arg);
@@ -138,11 +138,11 @@ async function resolvePlayInput(arg, { video = false, requestedBy = '', requeste
       throw err;
     }
     case 'youtube': {
-      const info = await lunyx.getInfo(c.url);
+      const info = await ytdlp.getInfo(c.url);
       return { track: trackFromInfo(info, { video, requestedBy, requestedByName }) };
     }
     case 'query': {
-      const results = await lunyx.search(c.query, 1);
+      const results = await ytdlp.search(c.query, 1);
       if (!results.length) return null;
       return { track: trackFromSearchResult(results[0], { video, requestedBy, requestedByName }) };
     }
@@ -177,13 +177,13 @@ async function resolvePlayInput(arg, { video = false, requestedBy = '', requeste
       };
     }
     case 'playlist': {
-      const items = await lunyx.downloadPlaylistAudio(c.url, config.playlistLimit);
+      const items = await ytdlp.downloadPlaylistAudio(c.url, config.playlistLimit);
       const tracks = items.map((it) =>
         makeTrack({
           id: it.id || 'playlist:' + pathBasename(it.file),
-          title: it.titleHint || (it.id ? lunyx.youtubeWatchUrl(it.id) : pathBasename(it.file)),
-          url: it.id ? lunyx.youtubeWatchUrl(it.id) : c.url,
-          thumbnail: it.id ? lunyx.thumbnailFor(it.id) : null,
+          title: it.titleHint || (it.id ? ytdlp.youtubeWatchUrl(it.id) : pathBasename(it.file)),
+          url: it.id ? ytdlp.youtubeWatchUrl(it.id) : c.url,
+          thumbnail: it.id ? ytdlp.thumbnailFor(it.id) : null,
           kind: video ? 'youtube-video' : 'youtube-audio',
           video,
           requestedBy,
@@ -191,7 +191,7 @@ async function resolvePlayInput(arg, { video = false, requestedBy = '', requeste
           filePath: it.file,
         })
       );
-      // Fill in real titles/durations in the background (lunyx has no
+      // Fill in real titles/durations in the background (ytdlp has no
       // playlist-metadata-only mode; --info per item is the workaround).
       for (const t of tracks) enrichTrack(t);
       return { playlist: tracks };
@@ -207,8 +207,8 @@ function pathBasename(p) {
 
 /** Fire-and-forget metadata enrichment for playlist items. */
 function enrichTrack(track) {
-  if (!track || !lunyx.VIDEO_ID_RE.test(track.id || '')) return;
-  lunyx
+  if (!track || !ytdlp.VIDEO_ID_RE.test(track.id || '')) return;
+  ytdlp
     .getInfo(track.id)
     .then((info) => {
       track.title = info.title;
@@ -227,16 +227,16 @@ function trackSource(track) {
 }
 
 /**
- * Make a track playable: download YouTube media via lunyx-dl (cached),
+ * Make a track playable: download YouTube media via yt-dlp (cached),
  * pass live/direct/file sources straight through. Idempotent.
  */
 async function ensurePlayable(track, onProgress = null) {
   if (!track) throw new Error('no track');
   const progress = onProgress || track._onProgress || null;
   if (track.kind === 'youtube-audio') {
-    if (!track.filePath) track.filePath = await lunyx.downloadAudio(track.id || track.url, { onProgress: progress });
+    if (!track.filePath) track.filePath = await ytdlp.downloadAudio(track.id || track.url, { onProgress: progress });
   } else if (track.kind === 'youtube-video') {
-    if (!track.filePath) track.filePath = await lunyx.downloadVideo(track.id || track.url, { onProgress: progress });
+    if (!track.filePath) track.filePath = await ytdlp.downloadVideo(track.id || track.url, { onProgress: progress });
   } else if (track.kind === 'direct' || track.kind === 'radio' || track.kind === 'tv') {
     track.streamSource = track.streamSource || track.url;
     track.filePath = track.filePath || track.streamSource;

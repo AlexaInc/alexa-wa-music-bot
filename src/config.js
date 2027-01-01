@@ -122,21 +122,40 @@ const config = {
   startImg: process.env.START_IMG || '',
   pingImg: process.env.PING_IMG || '',
 
-  // lunyx-dl
-  // lunyx-dl binary location is hardcoded in src/lunyx.js
-  // (<project>/bin/lunyx-dl[.exe], auto-downloaded by postinstall).
-  lunyxAudioFormat: (process.env.LUNYX_AUDIO_FORMAT || 'opus').toLowerCase(),
+  // yt-dlp (YouTube backend; replaced lunyx-dl)
+  // Binary location is hardcoded in src/ytdlp.js
+  // (<project>/bin/yt-dlp[.exe], auto-downloaded by postinstall).
+  // YTDLP_* env names are current; legacy LUNYX_* names still honored as
+  // fallback so existing .env files keep working.
+  ytdlpAudioFormat: (process.env.YTDLP_AUDIO_FORMAT || process.env.LUNYX_AUDIO_FORMAT || 'opus').toLowerCase(),
   // Signed-in YouTube cookies source links (e.g. GitHub Gist raw cookies.txt
-  // exports), comma-separated. Downloaded + merged into lunyx-dl's
-  // cookies.txt at boot / every 6h / on !ytcookies / on sign-in failures.
+  // exports), comma-separated. Downloaded + merged into the yt-dlp cookies
+  // file at boot / every 6h / on !ytcookies / on sign-in failures.
   cookiesUrls: envList('YT_COOKIES_URLS'),
-  lunyxVideoFormat:
+  // Where the merged cookies file lives (yt-dlp --cookies). Hardcoded
+  // project-local by default; YT_COOKIES_FILE overrides (tests, odd setups).
+  cookiesFile: process.env.YT_COOKIES_FILE || path.join(ROOT, 'data', 'cookies.txt'),
+  ytdlpVideoFormat:
+    process.env.YTDLP_VIDEO_FORMAT ||
     process.env.LUNYX_VIDEO_FORMAT ||
     `bestvideo[height<=${envInt('MAX_HEIGHT', 720)}]+bestaudio/best[height<=${envInt('MAX_HEIGHT', 720)}]/best`,
   maxHeight: envInt('MAX_HEIGHT', 720),
   downloadDir: path.resolve(ROOT, process.env.DOWNLOAD_DIR || './downloads'),
-  lunyxTimeoutMs: envInt('LUNYX_TIMEOUT_MS', 600000),
-  lunyxConcurrency: Math.max(1, envInt('LUNYX_CONCURRENCY', 2)),
+  ytdlpTimeoutMs: envInt(
+    'YTDLP_TIMEOUT_MS',
+    Number.isFinite(parseInt(process.env.LUNYX_TIMEOUT_MS ?? '', 10))
+      ? parseInt(process.env.LUNYX_TIMEOUT_MS, 10)
+      : 600000
+  ),
+  ytdlpConcurrency: Math.max(
+    1,
+    envInt(
+      'YTDLP_CONCURRENCY',
+      Number.isFinite(parseInt(process.env.LUNYX_CONCURRENCY ?? '', 10))
+        ? parseInt(process.env.LUNYX_CONCURRENCY, 10)
+        : 2
+    )
+  ),
   searchCount: envInt('SEARCH_COUNT', 5),
 
   // TV channel list URL is hardcoded in src/tv.js (AlexaxMusic feed,

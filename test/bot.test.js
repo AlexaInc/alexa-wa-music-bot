@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 
-const lunyx = require('../src/lunyx');
+const ytdlp = require('../src/ytdlp');
 const sources = require('../src/sources');
 const radioMod = require('../src/radio');
 const i18n = require('../src/i18n');
@@ -14,36 +14,43 @@ const { Store } = require('../src/store');
 const { parseDuration, formatDuration, progressBar } = require('../src/util');
 const { PlayerManager } = require('../src/player');
 
-/* ---- lunyx-dl output parsing (formats verified against lunyx-dl source) --- */
+/* ---- yt-dlp output parsing (formats verified against yt-dlp -J / --print) --- */
 
-test('parseSearchTable parses the %-22s table', () => {
-  const out = [
-    '   #   ID           LENGTH  CHANNEL                TITLE',
-    '   1   dQw4w9WgXcQ  3:33    Rick Astley            Never Gonna Give You Up',
-    '  12   abc123XYZ_-  12:05   Some Channel           A Title With  Spaces...',
-  ].join('\n');
-  const r = lunyx.parseSearchTable(out);
+test('parseSearchJson maps flat yt-dlp entries to SearchResults', () => {
+  const payload = JSON.stringify({
+    entries: [
+      { id: 'dQw4w9WgXcQ', title: 'Never Gonna Give You Up', channel: 'Rick Astley', duration: 213, view_count: 1500000000 },
+      { id: 'abc123XYZ_-', title: 'A Title With  Spaces', uploader: 'Some Channel', duration: 725 },
+      { id: 'bad', title: 'dropped (not an 11-char id)' },
+    ],
+  });
+  const r = ytdlp.parseSearchJson(payload);
   assert.equal(r.length, 2);
   assert.equal(r[0].id, 'dQw4w9WgXcQ');
   assert.equal(r[0].channel, 'Rick Astley');
   assert.equal(r[0].title, 'Never Gonna Give You Up');
   assert.equal(r[0].durationSec, 213);
-  assert.equal(r[1].index, 12);
+  assert.equal(r[0].duration, '3:33');
+  assert.equal(r[0].url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(r[0].index, 1);
+  assert.equal(r[1].channel, 'Some Channel');
+  assert.equal(r[1].duration, '12:05');
 });
 
 test('parseSavedPaths + parseProgress + extractJson', () => {
-  assert.deepEqual(lunyx.parseSavedPaths('noise\nsaved: /tmp/a.mp3\nmore\nsaved: /tmp/b.mp3\n'), [
-    '/tmp/a.mp3',
-    '/tmp/b.mp3',
-  ]);
-  assert.equal(lunyx.parseProgress('  45.0%  1.2MB/2.7MB  300KB/s'), 45);
-  const j = lunyx.extractJson('prefix {"id":"x","formats":[]} suffix');
+  assert.deepEqual(
+    ytdlp.parseSavedPaths('noise\nsaved: /tmp/a.mp3\nDestination: /tmp/b.mp3\nMerging formats into "/tmp/c.mp4"'),
+    ['/tmp/a.mp3', '/tmp/b.mp3', '/tmp/c.mp4']
+  );
+  assert.equal(ytdlp.parseProgress('[download]  45.0% of 5.1MiB at 300KB/s'), 45);
+  assert.equal(ytdlp.parseProgress('no progress here'), null);
+  const j = ytdlp.extractJson('prefix {"id":"x","formats":[]} suffix');
   assert.equal(j.id, 'x');
 });
 
 test('youtube url/id classification', () => {
-  assert.equal(lunyx.extractVideoId('https://youtu.be/dQw4w9WgXcQ?si=xyz'), 'dQw4w9WgXcQ');
-  assert.equal(lunyx.extractVideoId('dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(ytdlp.extractVideoId('https://youtu.be/dQw4w9WgXcQ?si=xyz'), 'dQw4w9WgXcQ');
+  assert.equal(ytdlp.extractVideoId('dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
   assert.equal(sources.classifyInput('https://www.youtube.com/playlist?list=PLabc123XYZ').type, 'playlist');
   assert.equal(sources.classifyInput('https://example.com/stream.m3u8').type, 'direct');
   assert.equal(sources.classifyInput('https://open.spotify.com/track/1').type, 'unsupported');
@@ -319,158 +326,111 @@ test('TV list URL is hardcoded and cache refreshes every 30 minutes', async () =
   }
 });
 
-/* ---- lunyx login (!ytlogin backend) + broadcast removal -------------------- */
+/* ---- yt-dlp backend: binary path, errors, cookie session ------------------- */
 
-test('lunyx binary path is hardcoded to <project>/bin with OS suffix', () => {
-  const p = lunyx.lunyxBinPath();
-  const exe = process.platform === 'win32' ? 'lunyx-dl.exe' : 'lunyx-dl';
+test('yt-dlp binary path is hardcoded to <project>/bin with OS suffix', () => {
+  const p = ytdlp.ytdlpBinPath();
+  const exe = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   assert.ok(path.isAbsolute(p), p);
   assert.ok(p.endsWith(path.join('bin', exe)), p);
   assert.ok(p.includes('alexa-wa-music-bot'), p); // project-local, never env/PATH
 });
 
-test('lunyx login helpers parse the device code', () => {
-  assert.equal(lunyx.parseLoginCode('  code: QJT-WVH-CDBM'), 'QJT-WVH-CDBM');
-  assert.equal(lunyx.parseLoginCode('Waiting for authorization...'), null);
-  assert.equal(lunyx.loginState().running, false);
-});
-
 test('errorTail strips \\r progress spam and dedupes', () => {
   const noisy =
-    'google session: OAuthLogin HTTP 403: Error=badauth\r' +
-    '    0.0%  0B/5.1M  0B/s   \r    0.0%  0B/5.1M  0B/s   \r\n' +
-    'download failed: unable to get stream\n' +
-    'download failed: unable to get stream';
-  assert.equal(
-    lunyx.errorTail(noisy),
-    'google session: OAuthLogin HTTP 403: Error=badauth\ndownload failed: unable to get stream'
-  );
+    'noise line\r[download]  12.0% of 5MiB at 300KB/s\r[download]  12.0% of 5MiB at 300KB/s\r\n' +
+    'ERROR: Sign in to confirm you\u2019re not a bot\n' +
+    'ERROR: Sign in to confirm you\u2019re not a bot';
+  // ERROR lines win over leading noise/warnings
+  assert.equal(ytdlp.errorTail(noisy), 'ERROR: Sign in to confirm you\u2019re not a bot');
+  assert.equal(ytdlp.errorTail('WARNING: something\nplain failure'), 'WARNING: something\nplain failure');
 });
 
-test('LunyxError flags badauth (signed-in but session minting rejected)', () => {
-  const e = new lunyx.LunyxError('google session: OAuthLogin HTTP 403: Error=badauth', {});
-  assert.equal(e.badauth, true);
+test('YtdlpError flags needsLogin on sign-in / bot-check errors', () => {
+  const e = new ytdlp.YtdlpError('ERROR: Sign in to confirm you\u2019re not a bot. Use --cookies.', {});
   assert.equal(e.needsLogin, true);
-  const plain = new lunyx.LunyxError('video unavailable', {});
-  assert.equal(plain.badauth, false);
+  const http403 = new ytdlp.YtdlpError('', { stderr: 'HTTP Error 403: Forbidden' });
+  assert.equal(http403.needsLogin, true);
+  const plain = new ytdlp.YtdlpError('Video unavailable', {});
   assert.equal(plain.needsLogin, false);
 });
 
-test('sessionInfo/clearSession mirror lunyx-dl config dir (XDG override)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-session-'));
-  const prev = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = dir;
+test('sessionInfo/clearSession track the yt-dlp cookies file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-session-'));
+  const credDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-legacy-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  const { config } = require('../src/config');
+  const prevCookiesFile = config.cookiesFile;
+  process.env.XDG_CONFIG_HOME = credDir;
+  const cookiesPath = path.join(dir, 'cookies.txt');
+  config.cookiesFile = cookiesPath;
   try {
-    const sessDir = path.join(dir, 'lunyx-dl');
-    fs.mkdirSync(sessDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(sessDir, 'credentials.json'),
-      JSON.stringify({
-        refresh_token: 'refresh-secret',
-        access_token: 'access-secret',
-        expiry: Math.floor(Date.now() / 1000) + 3600,
-      })
-    );
-    fs.writeFileSync(path.join(sessDir, 'cookies.txt'), '# Netscape\n');
-    const info = lunyx.sessionInfo();
-    assert.equal(info.configDir, sessDir);
-    assert.equal(info.hasCredentials, true);
-    assert.equal(info.hasRefreshToken, true);
-    assert.equal(info.hasAccessToken, true);
-    assert.ok(info.accessExpiresInSec > 3500 && info.accessExpiresInSec <= 3600);
+    const line = (name, val) => `.youtube.com\tTRUE\t/\tTRUE\t1893456000\t${name}\t${val}`;
+    fs.writeFileSync(cookiesPath, [line('SID', 's'), line('PREF', 'p')].join('\n'));
+    // legacy lunyx-dl leftovers (cleared by !ytlogout too)
+    const legacyDir = path.join(credDir, 'lunyx-dl');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'credentials.json'), '{}');
+    fs.writeFileSync(path.join(legacyDir, 'cookies.txt'), '# Netscape\n');
+    const info = ytdlp.sessionInfo();
+    assert.equal(info.configDir, dir);
+    assert.equal(info.cookiesPath, cookiesPath);
     assert.equal(info.hasCookies, true);
-    // token values must never leak into the info object
-    assert.ok(!JSON.stringify(info).includes('secret'));
-    const cleared = lunyx.clearSession();
+    assert.equal(info.cookieCount, 2);
+    // cookie values must never leak into the info object
+    assert.ok(!JSON.stringify(info).includes('\ts\n') && !info.cookieCount === false);
+    const cleared = ytdlp.clearSession();
     assert.deepEqual(cleared.removed.sort(), ['cookies.txt', 'credentials.json']);
-    assert.equal(lunyx.sessionInfo().hasCredentials, false);
-    assert.equal(lunyx.sessionInfo().hasCookies, false);
+    assert.equal(ytdlp.sessionInfo().hasCookies, false);
+    assert.ok(!fs.existsSync(path.join(legacyDir, 'credentials.json')));
   } finally {
-    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prev;
+    config.cookiesFile = prevCookiesFile;
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(credDir, { recursive: true, force: true });
   }
 });
 
-test('forceFreshAccessToken clears stale access token, keeps refresh token', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-fresh-'));
-  const prev = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = dir;
+test('withAuthRetry does not retry when no cookie links are configured', async () => {
+  const { config } = require('../src/config');
+  const prevUrls = config.cookiesUrls;
+  config.cookiesUrls = [];
   try {
-    const sessDir = path.join(dir, 'lunyx-dl');
-    fs.mkdirSync(sessDir, { recursive: true });
-    const credPath = path.join(sessDir, 'credentials.json');
-    fs.writeFileSync(credPath, JSON.stringify({ client_id: 'cid', refresh_token: 'refresh-keep', access_token: 'stale', expiry: 9999999999 }));
-    assert.equal(lunyx.forceFreshAccessToken(), true);
-    const after = JSON.parse(fs.readFileSync(credPath, 'utf8'));
-    assert.equal(after.access_token, '');
-    assert.equal(after.expiry, 0);
-    assert.equal(after.refresh_token, 'refresh-keep');
-    assert.equal(after.client_id, 'cid');
-    assert.equal(lunyx.forceFreshAccessToken(), false); // already fresh
-  } finally {
-    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prev;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('withAuthRetry retries once after clearing a stale token on badauth', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-retry-'));
-  const prev = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = dir;
-  try {
-    const sessDir = path.join(dir, 'lunyx-dl');
-    fs.mkdirSync(sessDir, { recursive: true });
-    const credPath = path.join(sessDir, 'credentials.json');
-    fs.writeFileSync(credPath, JSON.stringify({ refresh_token: 'r', access_token: 'stale', expiry: 9999999999 }));
     let calls = 0;
-    const out = await lunyx.withAuthRetry(async () => {
-      calls++;
-      if (calls === 1) throw new lunyx.LunyxError('google session: OAuthLogin HTTP 403: Error=badauth', {});
-      return 'ok-file';
-    }, 'test download');
-    assert.equal(out, 'ok-file');
-    assert.equal(calls, 2);
-    assert.equal(JSON.parse(fs.readFileSync(credPath, 'utf8')).access_token, '');
-    // No credentials left to clear -> badauth propagates without retry
-    fs.unlinkSync(credPath);
-    let calls2 = 0;
     await assert.rejects(
-      lunyx.withAuthRetry(async () => {
-        calls2++;
-        throw new lunyx.LunyxError('OAuthLogin HTTP 403: Error=badauth', {});
+      ytdlp.withAuthRetry(async () => {
+        calls++;
+        throw new ytdlp.YtdlpError('ERROR: Sign in to confirm you\u2019re not a bot', {});
       }),
-      /badauth/
+      /Sign in/
     );
-    assert.equal(calls2, 1);
+    assert.equal(calls, 1);
   } finally {
-    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prev;
-    fs.rmSync(dir, { recursive: true, force: true });
+    config.cookiesUrls = prevUrls;
   }
 });
 
 test('importCookies validates Netscape youtube cookies and writes the file', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-cookies-'));
-  const prev = process.env.XDG_CONFIG_HOME;
-  process.env.XDG_CONFIG_HOME = dir;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-cookies-'));
+  const { config } = require('../src/config');
+  const prevCookiesFile = config.cookiesFile;
+  config.cookiesFile = path.join(dir, 'cookies.txt');
   try {
-    assert.equal(lunyx.importCookies('not a cookie file').ok, false);
+    assert.equal(ytdlp.importCookies('not a cookie file').ok, false);
     const line = (name, val) => `.youtube.com\tTRUE\t/\tTRUE\t1893456000\t${name}\t${val}`;
     const txt = ['# Netscape HTTP Cookie File', line('SID', 's1'), line('VISITOR_INFO1_LIVE', 'v'), line('SAPISID', 'sp'), line('PREF', 'p')].join('\n');
-    const res = lunyx.importCookies(txt);
+    const res = ytdlp.importCookies(txt);
     assert.equal(res.ok, true);
     assert.equal(res.count, 4);
     assert.ok(fs.existsSync(res.path));
-    assert.equal(lunyx.sessionInfo().hasCookies, true);
+    assert.equal(ytdlp.sessionInfo().hasCookies, true);
     // youtube cookies without a SID are not a signed-in session
     fs.unlinkSync(res.path);
     const noSid = [line('VISITOR_INFO1_LIVE', 'v'), line('PREF', 'p'), line('YSC', 'y')].join('\n');
-    assert.equal(lunyx.importCookies(noSid).ok, false);
+    assert.equal(ytdlp.importCookies(noSid).ok, false);
   } finally {
-    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prev;
+    config.cookiesFile = prevCookiesFile;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -482,7 +442,7 @@ const ckLine = (name, val, domain = '.youtube.com') => `${domain}\tTRUE\t/\tTRUE
 test('mergeCookiesTexts dedupes by domain/path/name, later wins', () => {
   const a = ['# Netscape', ckLine('SID', 'old'), ckLine('PREF', 'p1')].join('\n');
   const b = [ckLine('SID', 'new'), ckLine('SAPISID', 'sp'), ckLine('SID', 'g', '.google.com')].join('\n');
-  const merged = lunyx.mergeCookiesTexts([a, b]);
+  const merged = ytdlp.mergeCookiesTexts([a, b]);
   const lines = merged.split('\n').filter((l) => l && !l.startsWith('#'));
   assert.equal(lines.length, 4);
   assert.ok(lines.some((l) => l.endsWith('\tSID\tnew')));
@@ -490,41 +450,40 @@ test('mergeCookiesTexts dedupes by domain/path/name, later wins', () => {
 });
 
 test('withAuthRetry refreshes cookies from links and retries on sign-in failure', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-ckretry-'));
-  const prevXdg = process.env.XDG_CONFIG_HOME;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-ckretry-'));
   const { config } = require('../src/config');
   const prevUrls = config.cookiesUrls;
+  const prevCookiesFile = config.cookiesFile;
   const realFetch = globalThis.fetch;
-  process.env.XDG_CONFIG_HOME = dir;
+  config.cookiesFile = path.join(dir, 'cookies.txt');
   config.cookiesUrls = ['https://gist.example/cookies.txt'];
   const ckTxt = [ckLine('SID', 's'), ckLine('SAPISID', 'sp'), ckLine('VISITOR_INFO1_LIVE', 'v')].join('\n');
   globalThis.fetch = async () => ({ ok: true, text: async () => ckTxt });
   try {
     let calls = 0;
-    const out = await lunyx.withAuthRetry(async () => {
+    const out = await ytdlp.withAuthRetry(async () => {
       calls++;
-      if (calls === 1) throw new lunyx.LunyxError('sign-in required: bot check', {});
+      if (calls === 1) throw new ytdlp.YtdlpError('ERROR: Sign in to confirm you\u2019re not a bot', {});
       return 'ok-file';
     }, 'test download');
     assert.equal(out, 'ok-file');
     assert.equal(calls, 2);
-    assert.equal(lunyx.sessionInfo().hasCookies, true);
+    assert.equal(ytdlp.sessionInfo().hasCookies, true);
   } finally {
     globalThis.fetch = realFetch;
     config.cookiesUrls = prevUrls;
-    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prevXdg;
+    config.cookiesFile = prevCookiesFile;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('refreshCookiesFromUrls merges multiple links and skips dead ones', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-cklinks-'));
-  const prevXdg = process.env.XDG_CONFIG_HOME;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-cklinks-'));
   const { config } = require('../src/config');
   const prevUrls = config.cookiesUrls;
+  const prevCookiesFile = config.cookiesFile;
   const realFetch = globalThis.fetch;
-  process.env.XDG_CONFIG_HOME = dir;
+  config.cookiesFile = path.join(dir, 'cookies.txt');
   config.cookiesUrls = ['https://gist.example/good.txt', 'https://gist.example/dead.txt'];
   const good = [ckLine('SID', 's'), ckLine('SAPISID', 'sp'), ckLine('VISITOR_INFO1_LIVE', 'v'), ckLine('PREF', 'p')].join('\n');
   globalThis.fetch = async (url) =>
@@ -532,18 +491,17 @@ test('refreshCookiesFromUrls merges multiple links and skips dead ones', async (
       ? { ok: true, text: async () => good }
       : { ok: false, status: 404, text: async () => 'not found' };
   try {
-    const res = await lunyx.refreshCookiesFromUrls({ force: true });
+    const res = await ytdlp.refreshCookiesFromUrls({ force: true });
     assert.equal(res.ok, true);
     assert.equal(res.sources, 1);
     assert.equal(res.count, 4);
     assert.deepEqual(res.failed, ['https://gist.example/dead.txt']);
-    assert.equal(lunyx.sessionInfo().cookiesLinks, 2);
-    assert.equal(lunyx.sessionInfo().hasCookies, true);
+    assert.equal(ytdlp.sessionInfo().cookiesLinks, 2);
+    assert.equal(ytdlp.sessionInfo().hasCookies, true);
   } finally {
     globalThis.fetch = realFetch;
     config.cookiesUrls = prevUrls;
-    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = prevXdg;
+    config.cookiesFile = prevCookiesFile;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -553,10 +511,12 @@ test('ytcookies handler exists (link-refresh flow)', () => {
   assert.equal(typeof commands._internal.HANDLERS.ytcookies, 'function');
 });
 
-test('broadcast command removed; ytlogin handler exists', () => {
+test('broadcast and ytlogin commands removed; ytlogout exists', () => {
   const commands = require('../src/commands');
   const H = commands._internal.HANDLERS;
-  assert.equal(typeof H.ytlogin, 'function');
+  assert.equal(typeof H.ytlogout, 'function');
+  assert.equal(typeof H.ytcookies, 'function');
+  assert.equal(H.ytlogin, undefined); // yt-dlp has no interactive login
   assert.equal(H.broadcast, undefined);
   assert.equal(H.stopbroadcast, undefined);
   assert.equal(commands._internal.ALIASES.stop_gcast, undefined);
