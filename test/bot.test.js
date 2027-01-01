@@ -1,0 +1,337 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { EventEmitter } = require('events');
+
+const lunyx = require('../src/lunyx');
+const sources = require('../src/sources');
+const radioMod = require('../src/radio');
+const i18n = require('../src/i18n');
+const { Store } = require('../src/store');
+const { parseDuration, formatDuration, progressBar } = require('../src/util');
+const { PlayerManager } = require('../src/player');
+
+/* ---- lunyx-dl output parsing (formats verified against lunyx-dl source) --- */
+
+test('parseSearchTable parses the %-22s table', () => {
+  const out = [
+    '   #   ID           LENGTH  CHANNEL                TITLE',
+    '   1   dQw4w9WgXcQ  3:33    Rick Astley            Never Gonna Give You Up',
+    '  12   abc123XYZ_-  12:05   Some Channel           A Title With  Spaces...',
+  ].join('\n');
+  const r = lunyx.parseSearchTable(out);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].id, 'dQw4w9WgXcQ');
+  assert.equal(r[0].channel, 'Rick Astley');
+  assert.equal(r[0].title, 'Never Gonna Give You Up');
+  assert.equal(r[0].durationSec, 213);
+  assert.equal(r[1].index, 12);
+});
+
+test('parseSavedPaths + parseProgress + extractJson', () => {
+  assert.deepEqual(lunyx.parseSavedPaths('noise\nsaved: /tmp/a.mp3\nmore\nsaved: /tmp/b.mp3\n'), [
+    '/tmp/a.mp3',
+    '/tmp/b.mp3',
+  ]);
+  assert.equal(lunyx.parseProgress('  45.0%  1.2MB/2.7MB  300KB/s'), 45);
+  const j = lunyx.extractJson('prefix {"id":"x","formats":[]} suffix');
+  assert.equal(j.id, 'x');
+});
+
+test('youtube url/id classification', () => {
+  assert.equal(lunyx.extractVideoId('https://youtu.be/dQw4w9WgXcQ?si=xyz'), 'dQw4w9WgXcQ');
+  assert.equal(lunyx.extractVideoId('dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(sources.classifyInput('https://www.youtube.com/playlist?list=PLabc123XYZ').type, 'playlist');
+  assert.equal(sources.classifyInput('https://example.com/stream.m3u8').type, 'direct');
+  assert.equal(sources.classifyInput('https://open.spotify.com/track/1').type, 'unsupported');
+  assert.equal(sources.classifyInput('lofi beats to relax').type, 'query');
+});
+
+/* ---- util / i18n / radio / store ------------------------------------------ */
+
+test('durations, progress bar, uptime formatting', () => {
+  assert.equal(parseDuration('1:02:03'), 3723);
+  assert.equal(parseDuration('LIVE'), 0);
+  assert.equal(formatDuration(3723), '1:02:03');
+  assert.ok(progressBar(0, 100).startsWith('◉'));
+  assert.ok(progressBar(100, 100).endsWith('◉'));
+  assert.equal(progressBar(0, 100).length, progressBar(100, 100).length);
+});
+
+test('i18n: named placeholders + en fallback for si', () => {
+  assert.match(i18n.t('play_queued', 'en', { position: 3, title: 'X', duration: '1:00', user: 'u', url: '' }), /#3/);
+  // si has no play_queued translation in the shipped subset? it does:
+  assert.match(i18n.t('play_queued', 'si', { position: 2, title: 'X', duration: '1:00', user: 'u', url: '' }), /#2/);
+  // unknown key falls back to the key name; unknown lang falls back to en
+  assert.equal(i18n.t('no_such_key', 'si'), 'no_such_key');
+  assert.ok(i18n.availableLangs().includes('en'));
+  assert.ok(i18n.availableLangs().includes('si'));
+});
+
+test('radio station lookup by number and fuzzy name', () => {
+  assert.equal(radioMod.findStation('1').name, 'Hiru FM');
+  assert.equal(radioMod.findStation('hiru').name, 'Hiru FM');
+  assert.equal(radioMod.findStation('SLBC City').name, 'SLBC City FM');
+  assert.equal(radioMod.findStation('nonexistent station xyz'), null);
+  assert.equal(radioMod.STATIONS.length, 44);
+});
+
+test('store: sudo/auth/blacklist/lang persist across reload', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexawa-store-'));
+  const file = path.join(dir, 'db.json');
+  const s = new Store(file);
+  s.addSudo('94770000000');
+  s.addAuth('111@g.us', '94770000001');
+  s.addBlacklistChat('222@g.us');
+  s.addBlacklistUser('94770000002');
+  s.setLang('111@g.us', 'si');
+  s.setPlayMode('111@g.us', true);
+  s.save();
+  const s2 = new Store(file);
+  assert.ok(s2.isSudo('94770000000'));
+  assert.ok(s2.isAuth('111@g.us', '94770000001'));
+  assert.ok(s2.isBlacklistedChat('222@g.us'));
+  assert.ok(s2.isBlacklistedUser('94770000002'));
+  assert.equal(s2.getLang('111@g.us'), 'si');
+  assert.equal(s2.getPlayMode('111@g.us'), true);
+  s2.delSudo('94770000000');
+  assert.ok(!s2.isSudo('94770000000'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/* ---- player queue mirror against a baileys-mod-shaped fake session -------- */
+
+class FakeSession extends EventEmitter {
+  constructor() {
+    super();
+    this.closed = false;
+    this.connected = true;
+    this.callId = 'CALL1';
+    this._current = null;
+    this._queue = [];
+    this._paused = false;
+  }
+  append(track) {
+    if (!this._current && !this._paused) {
+      this._current = track;
+      this.emit('trackStart', { track, positionSec: 0 });
+    } else {
+      this._queue.push(track);
+      this.emit('queueUpdate', this.getQueue());
+    }
+    return this.getQueue();
+  }
+  getQueue() {
+    return {
+      paused: this._paused,
+      current: this._current ? { ...this._current, positionSec: 0 } : null,
+      upcoming: [...this._queue],
+    };
+  }
+  clearQueue() {
+    this._queue = [];
+    this.emit('queueUpdate', this.getQueue());
+    return this.getQueue();
+  }
+  skip() {
+    if (!this._current && !this._queue.length) return false;
+    this._paused = false;
+    const next = this._queue.shift() || null;
+    this._current = next;
+    if (next) this.emit('trackStart', { track: next, positionSec: 0 });
+    else this.emit('queueUpdate', this.getQueue());
+    return true;
+  }
+  pause() {
+    if (!this._current || this._paused) return false;
+    this._paused = true;
+    return true;
+  }
+  resume() {
+    if (!this._paused) return false;
+    this._paused = false;
+    return true;
+  }
+  seekForward() {
+    return !!this._current;
+  }
+  seekBack() {
+    return !!this._current;
+  }
+  stopQueue() {
+    this._queue = [];
+    this._current = null;
+    this.emit('queueUpdate', this.getQueue());
+  }
+  close() {
+    this.closed = true;
+    this.emit('closed');
+  }
+}
+
+test('player mirror: enqueue / skip / remove / force stay in sync with native queue', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexawa-player-'));
+  const f = path.join(dir, 'a.mp3');
+  fs.writeFileSync(f, 'fake');
+  const mk = (title) =>
+    sources.makeTrack({ id: 'file:' + title, title, kind: 'file', filePath: f, duration: '1:00', durationSec: 60 });
+
+  const hung = [];
+  const fakeSock = {
+    hangupCall: async (id, from) => hung.push([id, from]),
+    stopCallMedia: () => {},
+  };
+  const manager = new PlayerManager(fakeSock, { logger: { info() {}, debug() {}, warn() {} }, hooks: {} });
+  const player = manager.getOrCreateGroup('111@g.us');
+  const session = new FakeSession();
+  player.attach(session, 'CALL1', 'CALL1@call');
+
+  const t1 = mk('one');
+  const t2 = mk('two');
+  const t3 = mk('three');
+  assert.equal(await player.enqueue(t1), 1);
+  assert.equal(player.current, t1);
+  assert.equal(await player.enqueue(t2), 2);
+  assert.equal(await player.enqueue(t3), 3);
+  assert.deepEqual(player.queue.map((t) => t.title), ['two', 'three']);
+  assert.deepEqual(session._queue.map((t) => t.title), ['two', 'three']);
+
+  // skip advances the mirror via trackStart
+  assert.ok(player.skip());
+  assert.equal(player.current.title, 'two');
+  assert.deepEqual(session._queue.map((t) => t.title), ['three']);
+
+  // remove upcoming #3 (overall position 3 = upcoming index 1... our API: removeUpcoming(1) removes first upcoming)
+  const removed = player.removeUpcoming(1);
+  assert.equal(removed.title, 'three');
+  assert.deepEqual(player.queue, []);
+  assert.deepEqual(session._queue, []);
+
+  // force-play a new track while 'two' plays -> it becomes current
+  const t4 = mk('four');
+  await player.enqueue(mk('five'));
+  await player.enqueue(t4, { force: true });
+  assert.equal(player.current.title, 'four');
+  assert.deepEqual(player.queue.map((t) => t.title), ['five']);
+
+  // pause/resume delegate
+  assert.ok(player.pause());
+  assert.ok(player.paused);
+  assert.ok(player.resume());
+
+  // hangup tears down + deregisters
+  await manager.hangup(player);
+  assert.equal(manager.getGroup('111@g.us'), null);
+  assert.deepEqual(hung, [['CALL1', 'CALL1@call']]);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('player DM held queue: force unshifts before any session', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexawa-dm-'));
+  const f = path.join(dir, 'a.mp3');
+  fs.writeFileSync(f, 'fake');
+  const mk = (title) =>
+    sources.makeTrack({ id: 'file:' + title, title, kind: 'file', filePath: f, duration: '1:00', durationSec: 60 });
+  const manager = new PlayerManager({ hangupCall: async () => {}, stopCallMedia() {} }, { logger: { info() {} }, hooks: {} });
+  const player = manager.getOrCreateDM('9477@s.whatsapp.net');
+  await player.enqueue(mk('first'));
+  await player.enqueue(mk('urgent'), { force: true });
+  assert.deepEqual(player.queue.map((t) => t.title), ['urgent', 'first']);
+  // flush to a session appends in order and starts the first
+  const session = new FakeSession();
+  player.attach(session, 'C2', '9477@s.whatsapp.net');
+  player.accepted = true;
+  await player.flushQueueToSession();
+  assert.equal(player.current.title, 'urgent');
+  assert.deepEqual(player.queue.map((t) => t.title), ['first']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/* ---- LID + JID dual-format identities (alexa-v3 style) --------------------- */
+
+test('digitsOf/splitIdentities handle phone JIDs, LIDs and device suffixes', () => {
+  const cfg = require('../src/config');
+  assert.equal(cfg.digitsOf('94771234567@s.whatsapp.net'), '94771234567');
+  assert.equal(cfg.digitsOf('94771234567:12@s.whatsapp.net'), '94771234567');
+  assert.equal(cfg.digitsOf('123456789012345@lid'), '123456789012345');
+  assert.equal(cfg.digitsOf('123456789012345:3@lid'), '123456789012345');
+  assert.equal(cfg.digitsOf('+94 77 123 4567'), '94771234567');
+  const split = cfg.splitIdentities(
+    ['94770000000', '999000111222@lid'],
+    ['555000111222@lid', '94770000001@s.whatsapp.net']
+  );
+  assert.deepEqual(split.numbers, ['94770000000', '94770000001']);
+  assert.deepEqual(split.lids, ['999000111222', '555000111222']);
+});
+
+test('OWNER_NUMBER + OWNER_LID env both grant ownership (fresh config load)', () => {
+  const cfgPath = require.resolve('../src/config');
+  const prevNum = process.env.OWNER_NUMBER;
+  const prevLid = process.env.OWNER_LID;
+  try {
+    process.env.OWNER_NUMBER = '94771110000';
+    process.env.OWNER_LID = '123456789012345@lid';
+    delete require.cache[cfgPath];
+    const cfg = require('../src/config');
+    assert.deepEqual(cfg.config.ownerNumbers, ['94771110000']);
+    assert.deepEqual(cfg.config.ownerLids, ['123456789012345']);
+    assert.equal(cfg.isOwnerIdentity('94771110000', '999'), true); // by number
+    assert.equal(cfg.isOwnerIdentity('999', '123456789012345'), true); // by lid
+    assert.equal(cfg.isOwnerIdentity('999', '888'), false);
+  } finally {
+    if (prevNum === undefined) delete process.env.OWNER_NUMBER; else process.env.OWNER_NUMBER = prevNum;
+    if (prevLid === undefined) delete process.env.OWNER_LID; else process.env.OWNER_LID = prevLid;
+    delete require.cache[cfgPath];
+    require('../src/config'); // restore a clean module for other tests
+  }
+});
+
+/* ---- TV: hardcoded URL + 30-minute refresh cache --------------------------- */
+
+test('TV list URL is hardcoded and cache refreshes every 30 minutes', async () => {
+  const tv = require('../src/tv');
+  assert.equal(
+    tv.TV_CHANNELS_URL,
+    'https://raw.githubusercontent.com/AlexaInc/AlexaxMusic/master/tv-channels.json'
+  );
+  assert.equal(tv.REFRESH_MS, 30 * 60 * 1000);
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return { ok: true, json: async () => [{ id: 'x', title: 'Test TV' }] };
+  };
+  try {
+    const a = await tv.fetchChannels({ force: true });
+    const b = await tv.fetchChannels(); // within TTL: no refetch
+    assert.equal(a.length, 1);
+    assert.equal(b, a);
+    assert.equal(calls, 1);
+    await tv.fetchChannels({ force: true });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+/* ---- lunyx login (!ytlogin backend) + broadcast removal -------------------- */
+
+test('lunyx login helpers parse the device code', () => {
+  assert.equal(lunyx.parseLoginCode('  code: QJT-WVH-CDBM'), 'QJT-WVH-CDBM');
+  assert.equal(lunyx.parseLoginCode('Waiting for authorization...'), null);
+  assert.equal(lunyx.loginState().running, false);
+});
+
+test('broadcast command removed; ytlogin handler exists', () => {
+  const commands = require('../src/commands');
+  const H = commands._internal.HANDLERS;
+  assert.equal(typeof H.ytlogin, 'function');
+  assert.equal(H.broadcast, undefined);
+  assert.equal(H.stopbroadcast, undefined);
+  assert.equal(commands._internal.ALIASES.stop_gcast, undefined);
+  assert.equal(commands._internal.ALIASES.stop_broadcast, undefined);
+});

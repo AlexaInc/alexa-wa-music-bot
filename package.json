@@ -1,0 +1,33 @@
+{
+  "name": "alexa-wa-music-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp voice/video call streaming music bot — WhatsApp port of AlexaInc/AlexaxMusic (Telegram pytgcalls bot), built on @alexainc/baileys-mod call media + lunyx-dl YouTube backend",
+  "main": "src/index.js",
+  "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "baileys",
+    "music-bot",
+    "voice-chat",
+    "streaming",
+    "youtube"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "start:pairing": "node src/index.js --pairing",
+    "doctor": "node src/index.js --doctor",
+    "setup:lunyx": "node scripts/install-lunyx.mjs",
+    "lunyx:login": "node scripts/lunyx-login.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@alexainc/baileys-mod": "github:AlexaInc/baileys-mod",
+    "@hapi/boom": "^9.1.3",
+    "dotenv": "^16.4.5",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

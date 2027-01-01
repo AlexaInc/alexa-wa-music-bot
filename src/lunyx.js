@@ -1,0 +1,615 @@
+'use strict';
+/**
+ * lunyx-dl wrapper — the YouTube backend.
+ *
+ * Replaces AlexaxMusic's ytdlgo/yt-dlp stack (alexa/core/youtube.py) with
+ * AlexaInc/lunyx-dl v1.0.0 (https://github.com/AlexaInc/lunyx-dl), a single
+ * static Go binary speaking the InnerTube API directly. It embeds its own
+ * FFmpeg and signature solver.
+ *
+ * CLI surface used here (verified against lunyx-dl main.go):
+ *   lunyx-dl search "<query>" --count N     -> text table:
+ *        #   ID           LENGTH  CHANNEL                TITLE
+ *        1   dQw4w9WgXcQ  3:33    Some Channel           Never Gonna…
+ *   lunyx-dl --info <url|id>                -> JSON {id,title,author,
+ *        duration_seconds,views,upload_date,live,thumbnail,formats}
+ *   lunyx-dl -x --audio-format <fmt> -o '<dir>/%(id)s.%(ext)s' <url>   audio only
+ *   lunyx-dl -f '<selector>' -o '<dir>/%(id)s.%(ext)s' <url>           video
+ *   lunyx-dl --playlist-items 1-N -x -o <tpl> <playlist-url>           playlist
+ *   Every download ends with a stdout line:  saved: <path>
+ *   Progress goes to *stderr* ("  45.0%  1.2MB/2.7MB  … ETA …"), stdout is
+ *   kept clean except title/playlist lines and the final `saved:` line.
+ *
+ * Sign-in: `lunyx-dl login` (Google OAuth device flow) mints a session that
+ * every later run reuses — no cookie files. When YouTube bot-checks an
+ * anonymous run, downloads fail; we surface a "run lunyx login" hint.
+ */
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const { config } = require('./config');
+const { Semaphore, parseDuration } = require('./util');
+
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const YT_URL_RE =
+  /^(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/|playlist\?list=)|youtu\.be\/)([A-Za-z0-9_-]{11}|PL[A-Za-z0-9_-]+)(?:[?&][^\s]*)?$/i;
+
+let logger = console;
+function setLogger(l) {
+  logger = l;
+}
+
+function lunyxBinPath() {
+  if (config.lunyxBin) return config.lunyxBin;
+  const local = path.join(config.root, 'bin', process.platform === 'win32' ? 'lunyx-dl.exe' : 'lunyx-dl');
+  if (fs.existsSync(local)) return local;
+  return 'lunyx-dl'; // PATH lookup
+}
+
+/** True when the value is a bare video id, a YouTube URL, or a playlist URL. */
+function isYouTubeUrl(value) {
+  return !!value && (YT_URL_RE.test(value.trim()) || VIDEO_ID_RE.test(value.trim()));
+}
+function extractVideoId(value) {
+  if (!value) return null;
+  const v = value.trim();
+  if (VIDEO_ID_RE.test(v)) return v;
+  const m = v.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+function isPlaylistUrl(value) {
+  return !!value && /youtube\.com\/playlist\?list=|list=[A-Za-z0-9_-]{10,}/i.test(value);
+}
+function youtubeWatchUrl(id) {
+  return `https://www.youtube.com/watch?v=${id}`;
+}
+function thumbnailFor(id) {
+  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
+}
+
+/**
+ * Parse `lunyx-dl search` table output (see PrintSearch in lunyx-dl):
+ *   fmt: "%-3d  %-12s  %-7s  %-22s  %s\n"  (index, id, length, channel, title)
+ * Channel and title are separated by >= 2 spaces (channel is %-22s padded;
+ * channels longer than 22 chars overflow with a single separating space, so
+ * we also fall back to the fixed 52-column slice).
+ */
+function parseSearchTable(output) {
+  const results = [];
+  for (const rawLine of String(output || '').split(/\r?\n/)) {
+    const line = rawLine.replace(/\r$/, '');
+    const head = line.match(/^\s*(\d+)\s+([A-Za-z0-9_-]{11})\s+(\S+)\s+(.*)$/);
+    if (!head) continue;
+    const [, idx, id, length, rest] = head;
+    let channel = '';
+    let title = rest.trim();
+    const sep = rest.match(/^(.*?)\s{2,}(.+)$/);
+    if (sep) {
+      channel = sep[1].trim();
+      title = sep[2].trim();
+    } else if (line.length > 52) {
+      // %-22s overflowed: channel runs long, title starts at a shifted column.
+      // Best effort: channel = everything up to the last double-space-ish gap.
+      const gap = rest.lastIndexOf(' ');
+      if (gap > 0) {
+        channel = rest.slice(0, gap).trim();
+        title = rest.slice(gap + 1).trim();
+      }
+    }
+    if (title.endsWith('...')) title = title.slice(0, -3) + '…';
+    results.push({
+      index: parseInt(idx, 10),
+      id,
+      title,
+      channel,
+      duration: length,
+      durationSec: parseDuration(length),
+      views: '',
+      url: youtubeWatchUrl(id),
+      thumbnail: thumbnailFor(id),
+    });
+  }
+  return results;
+}
+
+/** Parse `saved: <path>` lines (last one wins for single downloads). */
+function parseSavedPaths(output) {
+  const paths = [];
+  for (const line of String(output || '').split(/\r?\n/)) {
+    const m = line.match(/^saved:\s*(.+)$/);
+    if (m) paths.push(m[1].trim());
+  }
+  return paths;
+}
+
+/** Parse progress from stderr: "  45.0%  1.2MB/2.7MB  300KB/s   ETA 0:05" */
+function parseProgress(line) {
+  const m = String(line).match(/(\d+(?:\.\d+)?)\s*%/);
+  return m ? parseFloat(m[1]) : null;
+}
+
+/** Extract the first balanced JSON object from mixed stdout. */
+function extractJson(text) {
+  const start = String(text).indexOf('{');
+  const end = String(text).lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(String(text).slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+class LunyxError extends Error {
+  constructor(message, { stdout = '', stderr = '' } = {}) {
+    super(message);
+    this.name = 'LunyxError';
+    this.stdout = stdout;
+    this.stderr = stderr;
+    this.needsLogin = /sign.?in|login|oauth|auth|cookie|bot|unusual traffic|consent/i.test(
+      message + '\n' + stderr
+    );
+  }
+}
+
+const semaphore = new Semaphore(config.lunyxConcurrency);
+const inflight = new Map(); // cacheKey -> Promise<filePath> (dedupe, like AlexaxMusic)
+
+function binExists() {
+  const bin = lunyxBinPath();
+  if (bin.includes(path.sep) || bin.includes('/')) return fs.existsSync(bin);
+  return true; // PATH lookup; spawn failure will tell us
+}
+
+/**
+ * Run lunyx-dl. Resolves {stdout, stderr, code}. Rejects LunyxError on
+ * non-zero exit / spawn failure / timeout. onProgress(pct) is throttled by
+ * the caller, not here.
+ */
+function runLunyx(args, { timeoutMs = config.lunyxTimeoutMs, onProgress = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const bin = lunyxBinPath();
+    let child;
+    try {
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      return reject(new LunyxError(`failed to spawn ${bin}: ${e.message}`));
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+      reject(new LunyxError(`lunyx-dl timed out after ${Math.round(timeoutMs / 1000)}s`, { stdout, stderr }));
+    }, timeoutMs);
+
+    child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(
+        new LunyxError(
+          e.code === 'ENOENT'
+            ? `lunyx-dl binary not found (${bin}). Run: npm run setup:lunyx`
+            : `lunyx-dl spawn failed: ${e.message}`,
+          { stdout, stderr }
+        )
+      );
+    });
+    child.stdout.on('data', (d) => {
+      stdout += d.toString();
+      if (stdout.length > 2_000_000) stdout = stdout.slice(-1_000_000);
+    });
+    child.stderr.on('data', (d) => {
+      const s = d.toString();
+      stderr += s;
+      if (stderr.length > 2_000_000) stderr = stderr.slice(-1_000_000);
+      if (onProgress) {
+        // Progress updates arrive as many small \r-separated chunks.
+        for (const piece of s.split(/\r|\n/)) {
+          const pct = parseProgress(piece);
+          if (pct != null) onProgress(pct);
+        }
+      }
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr, code });
+      else {
+        const tail = (stderr || stdout).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
+        reject(new LunyxError(tail || `lunyx-dl exited with code ${code}`, { stdout, stderr }));
+      }
+    });
+  });
+}
+
+async function version() {
+  const { stdout } = await runLunyx(['--version'], { timeoutMs: 15000 });
+  return stdout.trim();
+}
+
+/** Search YouTube. Returns [{index,id,title,channel,duration,durationSec,views,url,thumbnail}] */
+async function search(query, count = config.searchCount) {
+  const { stdout } = await runLunyx(['search', String(query), '--count', String(count)], {
+    timeoutMs: 60000,
+  });
+  return parseSearchTable(stdout);
+}
+
+/** Metadata for one video via `--info` JSON. */
+async function getInfo(target) {
+  const id = extractVideoId(target) || String(target).trim();
+  const url = VIDEO_ID_RE.test(id) ? youtubeWatchUrl(id) : String(target);
+  const { stdout } = await runLunyx(['--info', url], { timeoutMs: 120000 });
+  const j = extractJson(stdout);
+  if (!j || !j.id) throw new LunyxError('lunyx-dl --info returned no metadata');
+  return {
+    id: j.id,
+    title: j.title || 'Unknown title',
+    channel: j.author || '',
+    durationSec: Math.round(Number(j.duration_seconds) || 0),
+    duration: formatDur(Number(j.duration_seconds) || 0),
+    views: j.views != null ? String(j.views) : '',
+    live: !!j.live,
+    thumbnail: j.thumbnail || thumbnailFor(j.id),
+    url: youtubeWatchUrl(j.id),
+    uploadDate: j.upload_date || '',
+  };
+}
+function formatDur(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+const AUDIO_EXTS = ['mp3', 'm4a', 'opus', 'webm', 'ogg', 'aac', 'flac', 'wav'];
+const VIDEO_EXTS = ['mp4', 'mkv', 'webm'];
+
+function findCached(dir, id, exts) {
+  try {
+    const want = config.lunyxAudioFormat;
+    const candidates = fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith(id + '.') && exts.includes(path.extname(f).slice(1).toLowerCase()))
+      .map((f) => path.join(dir, f))
+      .filter((p) => {
+        try {
+          return fs.statSync(p).size > 0;
+        } catch {
+          return false;
+        }
+      });
+  if (!candidates.length) return null;
+    // Prefer the exact configured container, then mp4/mp3, then newest.
+    candidates.sort((a, b) => {
+      const score = (p) =>
+        (path.extname(p).slice(1).toLowerCase() === want ? 2 : 0) +
+        (['mp4', 'mp3'].includes(path.extname(p).slice(1).toLowerCase()) ? 1 : 0);
+      return score(b) - score(a) || fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs;
+    });
+    return candidates[0];
+  } catch {
+    return null;
+  }
+}
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+/**
+ * Download audio for a video id/URL into `dir` (cached, deduped).
+ * Returns the saved file path. onProgress(pct 0..100).
+ */
+async function downloadAudio(target, { dir = config.downloadDir, onProgress = null } = {}) {
+  const id = extractVideoId(target) || String(target).trim();
+  ensureDir(dir);
+  const cached = VIDEO_ID_RE.test(id) ? findCached(dir, id, AUDIO_EXTS) : null;
+  if (cached) return cached;
+
+  const key = 'audio:' + id + ':' + config.lunyxAudioFormat;
+  if (inflight.has(key)) return inflight.get(key);
+
+  const p = semaphore
+    .run(async () => {
+      const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, AUDIO_EXTS) : null;
+      if (again) return again;
+      const tpl = path.join(dir, '%(id)s.%(ext)s');
+      const { stdout } = await runLunyx(
+        ['-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, youtubeWatchUrl(id)],
+        { onProgress }
+      );
+      const saved = parseSavedPaths(stdout);
+      const file = saved[saved.length - 1];
+      if (!file || !fs.existsSync(file)) {
+        throw new LunyxError('lunyx-dl finished but reported no saved file');
+      }
+      return file;
+    })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/** Download (muxed) video for a video id/URL. Returns saved file path. */
+async function downloadVideo(target, { dir = config.downloadDir, onProgress = null, selector = null } = {}) {
+  const id = extractVideoId(target) || String(target).trim();
+  ensureDir(dir);
+  const sel = selector || config.lunyxVideoFormat;
+  const cached = VIDEO_ID_RE.test(id) ? findCached(dir, id, VIDEO_EXTS) : null;
+  if (cached) return cached;
+
+  const key = 'video:' + id + ':' + sel;
+  if (inflight.has(key)) return inflight.get(key);
+
+  const p = semaphore
+    .run(async () => {
+      const again = VIDEO_ID_RE.test(id) ? findCached(dir, id, VIDEO_EXTS) : null;
+      if (again) return again;
+      const tpl = path.join(dir, '%(id)s.%(ext)s');
+      const { stdout } = await runLunyx(['-f', sel, '-o', tpl, youtubeWatchUrl(id)], { onProgress });
+      const saved = parseSavedPaths(stdout);
+      const file = saved[saved.length - 1];
+      if (!file || !fs.existsSync(file)) {
+        throw new LunyxError('lunyx-dl finished but reported no saved file');
+      }
+      return file;
+    })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/**
+ * Download a playlist's audio tracks (1..limit) into `dir`.
+ * Returns [{file, id, titleHint}] in playlist order. Titles are recovered
+ * from lunyx-dl's per-item "<title> — <author> (<duration>)" stdout lines;
+ * full metadata can be filled in afterwards with getInfo() when needed.
+ */
+async function downloadPlaylistAudio(playlistUrl, limit, { dir = config.downloadDir, onProgress = null } = {}) {
+  ensureDir(dir);
+  const tpl = path.join(dir, '%(id)s.%(ext)s');
+  const { stdout } = await runLunyx(
+    ['--playlist-items', `1-${limit}`, '-x', '--audio-format', config.lunyxAudioFormat, '-o', tpl, String(playlistUrl)],
+    { onProgress }
+  );
+  const saved = parseSavedPaths(stdout);
+  if (!saved.length) throw new LunyxError('lunyx-dl saved no playlist files');
+  // Pair each saved file with the most recent "<title> — ..." line before it.
+  const lines = stdout.split(/\r?\n/);
+  const hintByFile = new Map();
+  let lastTitle = null;
+  let savedIdx = 0;
+  for (const line of lines) {
+    const sm = line.match(/^saved:\s*(.+)$/);
+    if (sm) {
+      hintByFile.set(sm[1].trim(), lastTitle);
+      savedIdx++;
+      continue;
+    }
+    const tm = line.match(/^(.+?)\s+—\s+.+\((?:\d+:)*\d{1,2}:\d{2}\)\s*$/);
+    if (tm && !/^Playlist:/.test(line)) lastTitle = tm[1].trim();
+  }
+  return saved.map((file) => {
+    const base = path.basename(file);
+    const id = base.split('.')[0];
+    return { file, id: VIDEO_ID_RE.test(id) ? id : null, titleHint: hintByFile.get(file) || null };
+  });
+}
+
+/** !song/!video file sends: resolve a query to a downloaded file. */
+async function downloadForSend(queryOrUrl, { video = false, onProgress = null } = {}) {
+  let target = String(queryOrUrl || '').trim();
+  let meta = null;
+  if (!isYouTubeUrl(target)) {
+    const results = await search(target, 1);
+    if (!results.length) return null;
+    meta = results[0];
+    target = meta.url;
+  }
+  const file = video
+    ? await downloadVideo(target, { onProgress })
+    : await downloadAudio(target, { onProgress });
+  if (!meta) {
+    try {
+      meta = await getInfo(target);
+    } catch {
+      meta = { title: target };
+    }
+  }
+  return { file, meta };
+}
+
+async function doctor() {
+  const bin = lunyxBinPath();
+  const exists = binExists();
+  let versionStr = null;
+  let ok = false;
+  if (exists) {
+    try {
+      versionStr = await version();
+      ok = true;
+    } catch (e) {
+      versionStr = e.message;
+    }
+  }
+  return { bin, exists, ok, version: versionStr };
+}
+
+/* ------------------------------------------------------------------ */
+/* lunyx-dl login session (owner command !ytlogin)                     */
+/* `lunyx-dl login` prints a Google device code and then waits:        */
+/*   Sign in with Google:                                              */
+/*     https://www.google.com/device                                   */
+/*     code: QJT-WVH-CDBM                                              */
+/*   Waiting for authorization...                                      */
+/* The bot keeps that process alive, hands the code to the owner in    */
+/* chat, and reports success/failure when the flow finishes.           */
+/* ------------------------------------------------------------------ */
+
+const LOGIN_TIMEOUT_MS = 15 * 60 * 1000; // device codes expire; don't hang forever
+
+function parseLoginCode(text) {
+  const m = String(text || '').match(/code:\s*([A-Za-z0-9-]+)/i);
+  return m ? m[1].toUpperCase() : null;
+}
+
+let _loginProc = null;
+let _loginPromise = null;
+let _loginState = null;
+let _loginReadyResolve = null;
+let _loginTimer = null;
+
+function loginState() {
+  if (!_loginState) {
+    return { running: false, code: null, url: null, startedAt: 0, done: false, ok: false, error: null, lines: [] };
+  }
+  return { ..._loginState, lines: [..._loginState.lines] };
+}
+
+/**
+ * Start (or join) the singleton `lunyx-dl login` flow.
+ * Returns { promise, ready, alreadyRunning }:
+ *  - ready   resolves with loginState() once the device code line arrives
+ *            (or the process exits / 20s pass without one)
+ *  - promise resolves with { ok, code, state } when the flow ends
+ */
+function startLogin({ onLine = null } = {}) {
+  if (_loginProc && !_loginState?.done) {
+    return { promise: _loginPromise, ready: Promise.resolve(loginState()), alreadyRunning: true };
+  }
+  const bin = lunyxBinPath();
+  _loginState = {
+    running: true,
+    code: null,
+    url: null,
+    startedAt: Date.now(),
+    done: false,
+    ok: false,
+    error: null,
+    lines: [],
+  };
+  const ready = new Promise((res) => (_loginReadyResolve = res));
+  const readyTimer = setTimeout(() => _loginReadyResolve?.(loginState()), 20000);
+  readyTimer.unref?.();
+
+  let child;
+  try {
+    child = spawn(bin, ['login'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    _loginState.running = false;
+    _loginState.done = true;
+    _loginState.error = `failed to spawn ${bin}: ${e.message}`;
+    clearTimeout(readyTimer);
+    _loginReadyResolve?.(loginState());
+    _loginPromise = Promise.resolve({ ok: false, code: null, state: loginState() });
+    return { promise: _loginPromise, ready, alreadyRunning: false };
+  }
+  _loginProc = child;
+
+  const handleChunk = (buf) => {
+    for (const piece of buf.toString().split(/\r|\n/)) {
+      const line = piece.trim();
+      if (!line) continue;
+      _loginState.lines.push(line);
+      if (_loginState.lines.length > 50) _loginState.lines.shift();
+      if (!_loginState.code) {
+        const c = parseLoginCode(line);
+        if (c) {
+          _loginState.code = c;
+          clearTimeout(readyTimer);
+          _loginReadyResolve?.(loginState());
+        }
+      }
+      if (!_loginState.url && /google\.com\/device/.test(line)) _loginState.url = 'https://www.google.com/device';
+      if (onLine) {
+        try { onLine(line); } catch {}
+      }
+    }
+  };
+  child.stdout.on('data', handleChunk);
+  child.stderr.on('data', handleChunk);
+
+  _loginTimer = setTimeout(() => {
+    logger.warn?.('[lunyx] login flow timed out after 15m — killing it');
+    try { child.kill('SIGTERM'); } catch {}
+  }, LOGIN_TIMEOUT_MS);
+  _loginTimer.unref?.();
+
+  _loginPromise = new Promise((resolve) => {
+    child.on('error', (e) => {
+      _loginState.running = false;
+      _loginState.done = true;
+      _loginState.ok = false;
+      _loginState.error = e.code === 'ENOENT' ? `lunyx-dl binary not found (${bin}). Run: npm run setup:lunyx` : e.message;
+      clearTimeout(readyTimer);
+      clearTimeout(_loginTimer);
+      _loginReadyResolve?.(loginState());
+      if (_loginProc === child) _loginProc = null;
+      resolve({ ok: false, code: null, state: loginState() });
+    });
+    child.on('close', (code) => {
+      _loginState.running = false;
+      _loginState.done = true;
+      _loginState.ok = code === 0;
+      if (code !== 0 && !_loginState.error) {
+        const tail = _loginState.lines.slice(-2).join(' ');
+        _loginState.error = tail || `lunyx-dl login exited with code ${code}`;
+      }
+      clearTimeout(readyTimer);
+      clearTimeout(_loginTimer);
+      _loginReadyResolve?.(loginState());
+      if (_loginProc === child) _loginProc = null;
+      resolve({ ok: code === 0, code, state: loginState() });
+    });
+  });
+
+  return { promise: _loginPromise, ready, alreadyRunning: false };
+}
+
+function stopLogin() {
+  const proc = _loginProc;
+  if (proc) {
+    try { proc.kill('SIGTERM'); } catch {}
+  }
+  return loginState();
+}
+
+module.exports = {
+  setLogger,
+  parseLoginCode,
+  startLogin,
+  loginState,
+  stopLogin,
+  LOGIN_TIMEOUT_MS,
+  lunyxBinPath,
+  binExists,
+  isYouTubeUrl,
+  extractVideoId,
+  isPlaylistUrl,
+  youtubeWatchUrl,
+  thumbnailFor,
+  parseSearchTable,
+  parseSavedPaths,
+  parseProgress,
+  extractJson,
+  LunyxError,
+  runLunyx,
+  version,
+  search,
+  getInfo,
+  downloadAudio,
+  downloadVideo,
+  downloadPlaylistAudio,
+  downloadForSend,
+  findCached,
+  doctor,
+  VIDEO_ID_RE,
+};
