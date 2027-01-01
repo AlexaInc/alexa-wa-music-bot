@@ -525,6 +525,18 @@ async function queueFromArg(ctx, player, rawArg, { video = false, force = false,
  * the held queue either way. Returns true when a call is ringing/starting.
  * Dial failures are only logged: the queue stays held and !callme retries.
  */
+/** Human-readable lunyx-dl session state from lunyx.sessionInfo(). */
+function lunyxSessionText(si) {
+  if (!si.hasCredentials) return 'no sign-in saved — run !ytlogin (owner)';
+  const access =
+    si.accessExpiresInSec == null
+      ? 'no access token'
+      : si.accessExpiresInSec > 0
+        ? `access token expires in ${Math.round(si.accessExpiresInSec / 60)}m`
+        : 'access token EXPIRED (will refresh)';
+  return `signed in (refresh token ${si.hasRefreshToken ? 'yes' : 'NO'}, ${access}; web cookies ${si.hasCookies ? 'yes' : 'none — minting failed (badauth?)'})`;
+}
+
 function kickDmDial(ctx, player, video) {
   const { players, logger } = ctx.runtime;
   if (player.hasSession) return true;
@@ -594,9 +606,13 @@ async function doPlay(ctx, { video = false, force = false } = {}) {
       return;
     }
     if (e instanceof lunyx.LunyxError) {
+      // badauth = signed in, but Google rejected minting the web session
+      // from the stored token — needs the auth-specific guidance, not the
+      // generic "please log in" tip (the owner already logged in!).
       await status.edit(
-        t('download_failed', { error: truncate(e.message, 400) }) +
-          (e.needsLogin ? '\n' + t('download_failed', { error: 'lunyx-dl needs sign-in (bot check).' }).split('\n').pop() : '')
+        t(e.badauth ? 'download_failed_auth' : 'download_failed', {
+          error: truncate(e.message, 400),
+        })
       );
       ctx.runtime.logger.warn?.(`[play] lunyx failed: ${e.message}`);
       return;
@@ -993,6 +1009,8 @@ const HANDLERS = {
       const mem = process.memoryUsage();
       text += `\nRAM: ${(mem.rss / 1048576).toFixed(1)}MB · Node ${process.version} · ${os.platform()} ${os.arch()}`;
       text += `\nlunyx-dl: ${lunyx.lunyxBinPath()}`;
+      const si = lunyx.sessionInfo();
+      text += `\nlunyx session: ${lunyxSessionText(si)} (${si.configDir})`;
     }
     await ctx.reply(text);
   },
@@ -1120,9 +1138,16 @@ const HANDLERS = {
     const { promise, ready } = lunyx.startLogin();
     promise
       .then(({ ok, state }) => {
-        const text = ok
-          ? ctx.t('ytlogin_done')
-          : ctx.t('ytlogin_failed', { error: truncate(state.error || 'login failed', 300) });
+        // lunyx-dl exits 0 even when the OAuth→web-session bridge fails
+        // ("Google tokens stored (OAuthLogin HTTP 403: Error=badauth)…") —
+        // the refresh token is saved but no usable session was minted, so
+        // downloads will keep failing with badauth until fixed.
+        const bridgeFailed = (state.lines || []).some((l) => l.includes('Google tokens stored'));
+        const text = bridgeFailed
+          ? ctx.t('ytlogin_bridge_failed')
+          : ok
+            ? ctx.t('ytlogin_done')
+            : ctx.t('ytlogin_failed', { error: truncate(state.error || 'login failed', 300) });
         sock.sendMessage(ctx.chatJid, { text }).catch(() => {});
         logger.info?.(`[ytlogin] flow finished ok=${ok}`);
       })
@@ -1135,6 +1160,28 @@ const HANDLERS = {
       return ctx.reply(ctx.t('ytlogin_failed', { error: truncate(st.error, 300) }));
     }
     return ctx.reply(ctx.t('ytlogin_waiting', { url: st.url || 'https://www.google.com/device' }));
+  },
+
+  /**
+   * !ytlogout — owner-only: delete the lunyx-dl session files
+   * (credentials.json + cookies.txt). Use when the stored sign-in is
+   * stale/rejected (badauth): clears the poisoned token so the next
+   * !ytlogin writes a fresh one, or runs anonymous if preferred.
+   */
+  async ytlogout(ctx) {
+    if (!ctx.isOwner) return ctx.reply(ctx.t('owner_only'));
+    let result;
+    try {
+      result = lunyx.clearSession();
+    } catch (e) {
+      return ctx.reply(ctx.t('ytlogout_failed', { error: truncate(e.message, 200) }));
+    }
+    await ctx.reply(
+      ctx.t('ytlogout_done', {
+        files: result.removed.length ? result.removed.join(', ') : '(none found)',
+        dir: result.configDir,
+      })
+    );
   },
 
   async settings(ctx) {
@@ -1251,6 +1298,8 @@ const HANDLERS = {
     const lines = [ctx.t('doctor_title')];
     const d = await lunyx.doctor().catch((e) => ({ ok: false, version: e.message }));
     lines.push(ctx.t('doctor_lunyx', { status: d.ok ? `${d.version} (${d.bin})` : `NOT WORKING — ${d.version || 'missing'} · run: npm run setup:lunyx` }));
+    const si = lunyx.sessionInfo();
+    lines.push(ctx.t('doctor_lunyx_session', { status: lunyxSessionText(si), dir: si.configDir }));
     // ffmpeg: system first, then ffmpeg-static bundled with baileys-mod
     let ff = null;
     const ffCandidates = [process.env.FFMPEG_PATH, 'ffmpeg', path.join(config.root, 'node_modules', 'ffmpeg-static', 'ffmpeg')];
@@ -1368,7 +1417,12 @@ async function sendDownload(ctx, video) {
     }
   } catch (e) {
     runtime.logger.warn?.(`[download] failed: ${e.message}`);
-    const hint = e instanceof lunyx.LunyxError && e.needsLogin ? '\nTip: npm run lunyx:login' : '';
+    const hint =
+      e instanceof lunyx.LunyxError && e.badauth
+        ? '\nYour lunyx-dl session was rejected by Google (badauth) — owner: !ytlogin again, or !ytlogout + !ytlogin. !doctor shows session state.'
+        : e instanceof lunyx.LunyxError && e.needsLogin
+          ? '\nTip: npm run lunyx:login (or !ytlogin as owner)'
+          : '';
     await status.edit(t('file_send_failed', { error: truncate(e.message, 300) }) + hint);
   }
 }

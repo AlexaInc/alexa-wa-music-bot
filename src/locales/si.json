@@ -12,6 +12,10 @@
   "ytlogin_waiting": "🔐 Google sign-in පටන් ගන්නවා… {url} එක open කරන්න.",
   "ytlogin_done": "✅ lunyx-dl sign-in වුණා. දැන් YouTube downloads වැඩ කරයි.",
   "ytlogin_failed": "❌ lunyx-dl sign-in failed: {error}\n!ytlogin නැවත try කරන්න.",
+  "ytlogin_bridge_failed": "⚠️ Google tokens store වුණා, හැබැයි web-session bridge එක ප්‍රතික්ෂේප වුණා (badauth) — මේක හදනකම් downloads fail වේවි.\n!ytlogout කරලා !ytlogin නැවත කරන්න. නැවත fail නම් server IP එකෙන් Google mint කරන්න බැරි වෙන්න පුළුවන් — !ytlogout කලාම lunyx-dl anonymous downloads try කරයි.",
+  "ytlogout_done": "🔓 lunyx-dl session එක cleared.\nඅයින් කළා: {files}\nDir: {dir}\n!ytlogin කරනකම් downloads anonymous විදියට යයි.",
+  "ytlogout_failed": "lunyx-dl session එක clear කරන්න බැරි වුණා: {error}",
+  "doctor_lunyx_session": "lunyx session: {status}\n(dir: {dir})",
   "play_searching": "සොයමින්…",
   "play_downloading": "බාගත කරමින් *{title}* … {pct}",
   "play_queued": "පෝලිමට #{position} එකතු කළා\n*{title}* ({duration})\nඉල්ලීම: {user}\n{url}",
@@ -32,5 +36,6 @@
   "radio_playing": "*දැන් (live radio)*\n{name}\n{url}",
   "tv_playing": "*දැන් (live TV)*\n{title}\nප්‍රවර්ගය: {category}\n{url}",
   "ping_pong": "*Pong!*\nLatency: {latency}ms\nUptime: {uptime}\nCPU: {cpu}%\nRAM: {ram}%\nDisk: {disk}%\nCall transport: {transport}",
-  "processing": "කරමින්…"
+  "processing": "කරමින්…",
+  "download_failed_auth": "Download failed.\n{error}\n\n🔐 ඔයාගේ Google session එක Google එකෙන් ප්‍රතික්ෂේප වුණා (badauth) — ඔයා sign-in වෙලා තියෙනවා; stored token එක stale හරි server එකෙන් mint කරන්න බැරි වුණා.\nOwner විදියට: !ytlogin නැවත කරන්න, හරි !ytlogout කරලා !ytlogin කරන්න.\n(!doctor එකේ botට පේන session state එක බලන්න.)"
 }

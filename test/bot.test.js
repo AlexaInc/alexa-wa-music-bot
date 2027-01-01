@@ -334,6 +334,63 @@ test('lunyx login helpers parse the device code', () => {
   assert.equal(lunyx.loginState().running, false);
 });
 
+test('errorTail strips \\r progress spam and dedupes', () => {
+  const noisy =
+    'google session: OAuthLogin HTTP 403: Error=badauth\r' +
+    '    0.0%  0B/5.1M  0B/s   \r    0.0%  0B/5.1M  0B/s   \r\n' +
+    'download failed: unable to get stream\n' +
+    'download failed: unable to get stream';
+  assert.equal(
+    lunyx.errorTail(noisy),
+    'google session: OAuthLogin HTTP 403: Error=badauth\ndownload failed: unable to get stream'
+  );
+});
+
+test('LunyxError flags badauth (signed-in but session minting rejected)', () => {
+  const e = new lunyx.LunyxError('google session: OAuthLogin HTTP 403: Error=badauth', {});
+  assert.equal(e.badauth, true);
+  assert.equal(e.needsLogin, true);
+  const plain = new lunyx.LunyxError('video unavailable', {});
+  assert.equal(plain.badauth, false);
+  assert.equal(plain.needsLogin, false);
+});
+
+test('sessionInfo/clearSession mirror lunyx-dl config dir (XDG override)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lunyx-session-'));
+  const prev = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  try {
+    const sessDir = path.join(dir, 'lunyx-dl');
+    fs.mkdirSync(sessDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessDir, 'credentials.json'),
+      JSON.stringify({
+        refresh_token: 'refresh-secret',
+        access_token: 'access-secret',
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+      })
+    );
+    fs.writeFileSync(path.join(sessDir, 'cookies.txt'), '# Netscape\n');
+    const info = lunyx.sessionInfo();
+    assert.equal(info.configDir, sessDir);
+    assert.equal(info.hasCredentials, true);
+    assert.equal(info.hasRefreshToken, true);
+    assert.equal(info.hasAccessToken, true);
+    assert.ok(info.accessExpiresInSec > 3500 && info.accessExpiresInSec <= 3600);
+    assert.equal(info.hasCookies, true);
+    // token values must never leak into the info object
+    assert.ok(!JSON.stringify(info).includes('secret'));
+    const cleared = lunyx.clearSession();
+    assert.deepEqual(cleared.removed.sort(), ['cookies.txt', 'credentials.json']);
+    assert.equal(lunyx.sessionInfo().hasCredentials, false);
+    assert.equal(lunyx.sessionInfo().hasCookies, false);
+  } finally {
+    if (prev === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('broadcast command removed; ytlogin handler exists', () => {
   const commands = require('../src/commands');
   const H = commands._internal.HANDLERS;

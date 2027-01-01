@@ -26,6 +26,7 @@
  */
 const { spawn } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { config } = require('./config');
 const { Semaphore, parseDuration } = require('./util');
@@ -153,6 +154,12 @@ class LunyxError extends Error {
     this.needsLogin = /sign.?in|login|oauth|auth|cookie|bot|unusual traffic|consent/i.test(
       message + '\n' + stderr
     );
+    // The user IS signed in (refresh token stored), but Google rejected
+    // converting it into web session cookies at the OAuthLogin bridge:
+    // stale access token in credentials.json, or the bridge blocked from
+    // this server IP. lunyx-dl prints "google session: OAuthLogin HTTP
+    // 403: Error=badauth" and falls back to anonymous, which then stalls.
+    this.badauth = /badauth|OAuthLogin HTTP/i.test(message + '\n' + stderr);
   }
 }
 
@@ -168,6 +175,22 @@ function binExists() {
  * non-zero exit / spawn failure / timeout. onProgress(pct) is throttled by
  * the caller, not here.
  */
+/**
+ * Extract the meaningful last lines of lunyx-dl output for error messages.
+ * Progress updates are \r-separated segments ("  0.0%  0B/5.1M  0B/s") —
+ * splitting only on \n (the old bug) kept every segment, producing pages
+ * of repeated "0.0%" lines in chat. Strip ANSI, drop progress segments,
+ * de-duplicate consecutive repeats, keep the last few real lines.
+ */
+function errorTail(text, maxLines = 3) {
+  const lines = String(text || '')
+    .split(/\r|\n/)
+    .map((l) => l.replace(/\x1b\[[0-9;]*m/g, '').trim())
+    .filter((l) => l && !/^\d+(?:\.\d+)?%/.test(l));
+  const deduped = lines.filter((l, i) => l !== lines[i - 1]);
+  return deduped.slice(-maxLines).join('\n');
+}
+
 function runLunyx(args, { timeoutMs = config.lunyxTimeoutMs, onProgress = null } = {}) {
   return new Promise((resolve, reject) => {
     const bin = lunyxBinPath();
@@ -224,7 +247,7 @@ function runLunyx(args, { timeoutMs = config.lunyxTimeoutMs, onProgress = null }
       clearTimeout(timer);
       if (code === 0) resolve({ stdout, stderr, code });
       else {
-        const tail = (stderr || stdout).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
+        const tail = errorTail(stderr || stdout);
         reject(new LunyxError(tail || `lunyx-dl exited with code ${code}`, { stdout, stderr }));
       }
     });
@@ -584,8 +607,81 @@ function stopLogin() {
   return loginState();
 }
 
+/* ------------------------------------------------------------------ */
+/* lunyx-dl session files (!ytlogin / !ytlogout / !doctor)             */
+/* Mirror Go's yt.ConfigDir(): $XDG_CONFIG_HOME/lunyx-dl, else         */
+/* ~/.config/lunyx-dl when ~/.config is a directory, else ~/.lunyx-dl. */
+/* credentials.json = OAuth tokens from `lunyx-dl login`; cookies.txt */
+/* = the web session minted from them. We only ever inspect presence  */
+/* and the access-token expiry — token values never enter replies.    */
+/* ------------------------------------------------------------------ */
+
+function sessionConfigDir() {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (xdg) return path.join(xdg, 'lunyx-dl');
+  const home = os.homedir();
+  try {
+    if (fs.statSync(path.join(home, '.config')).isDirectory()) return path.join(home, '.config', 'lunyx-dl');
+  } catch {}
+  return path.join(home, '.lunyx-dl');
+}
+
+function sessionPaths() {
+  const dir = sessionConfigDir();
+  return {
+    configDir: dir,
+    credentialsPath: path.join(dir, 'credentials.json'),
+    cookiesPath: path.join(dir, 'cookies.txt'),
+  };
+}
+
+function sessionInfo() {
+  const p = sessionPaths();
+  const info = {
+    configDir: p.configDir,
+    credentialsPath: p.credentialsPath,
+    cookiesPath: p.cookiesPath,
+    hasCredentials: false,
+    hasRefreshToken: false,
+    hasAccessToken: false,
+    accessExpiresInSec: null, // null = no token/expiry recorded; <0 = expired
+    hasCookies: false,
+  };
+  try {
+    info.hasCookies = fs.existsSync(p.cookiesPath);
+  } catch {}
+  try {
+    const raw = JSON.parse(fs.readFileSync(p.credentialsPath, 'utf8'));
+    info.hasCredentials = true;
+    info.hasRefreshToken = !!raw.refresh_token;
+    info.hasAccessToken = !!raw.access_token;
+    if (typeof raw.expiry === 'number') info.accessExpiresInSec = raw.expiry - Math.floor(Date.now() / 1000);
+  } catch {}
+  return info;
+}
+
+/** Delete the lunyx-dl session (credentials + cookies). Next runs are
+ *  anonymous until the owner signs in again with !ytlogin. */
+function clearSession() {
+  const p = sessionPaths();
+  const removed = [];
+  for (const f of [p.credentialsPath, p.cookiesPath]) {
+    try {
+      fs.unlinkSync(f);
+      removed.push(path.basename(f));
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+  return { removed, ...sessionInfo() };
+}
+
 module.exports = {
   setLogger,
+  errorTail,
+  sessionPaths,
+  sessionInfo,
+  clearSession,
   parseLoginCode,
   startLogin,
   loginState,

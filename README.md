@@ -114,6 +114,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 | `!blacklist` / `!unblacklist` (+ optional `@user`) | sudo: block a chat or user |
 | `!addsudo` `!delsudo` `!listsudo` | owner-managed sudo list |
 | `!ytlogin` | owner: lunyx-dl Google sign-in (device code) from chat — no shell needed |
+| `!ytlogout` | owner: delete the lunyx-dl session files (fix stale/badauth sessions) |
 | ~~`!broadcast`~~ | **removed on purpose** — WhatsApp flags/bans mass-broadcast accounts |
 | `!settings` | show this group's settings |
 | `!playmode` | toggle admin-only play per group |
@@ -197,6 +198,15 @@ npm run doctor    # live environment verification (lunyx binary, ffmpeg, baileys
   `!ytlogin` from the owner chat) so
   lunyx-dl has a Google session; `!doctor` and `npm run doctor` report
   binary problems precisely.
+- **"OAuthLogin HTTP 403: Error=badauth"** — you *are* signed in (the bot
+  found your refresh token), but Google rejected converting it into web
+  session cookies: the access token in `~/.config/lunyx-dl/credentials.json`
+  is stale (Google-side) or the minting bridge is blocked from your server
+  IP. Fixes, in order: `!ytlogin` again (fresh token); `!ytlogout` then
+  `!ytlogin`; or delete just `access_token`/`expiry` from
+  `credentials.json` to force a refresh-token exchange. `!doctor` shows
+  the exact session files/expiry the bot sees. If minting stays blocked,
+  `!ytlogout` lets lunyx-dl fall back to anonymous downloads.
 - **No audio in call** — check `npm run doctor` for ffmpeg, and the log for
   `[call-media]` errors from baileys-mod. MLow-profile peers are handled by
   baileys-mod's bundled encoder (see its `CALLS.md`).
