@@ -28,6 +28,22 @@ const { formatDuration, uptimeText, truncate, escMd, sleep } = require('./util')
 const { AUDIO_PRESETS, isKnownAudioPreset } = require('./player');
 
 const VIDEO_PRESETS = ['144p', '240p', '360p', '480p', '720p', '1080p'];
+
+/** baileys `image:` field for a configured image source: http(s) URL ->
+ *  {url}, local file path -> cached Buffer, anything else -> null. */
+const _imageCache = new Map();
+function imageField(src) {
+  if (!src) return null;
+  if (/^https?:\/\//i.test(src)) return { url: src };
+  if (_imageCache.has(src)) return _imageCache.get(src);
+  try {
+    const buf = fs.readFileSync(src);
+    _imageCache.set(src, buf);
+    return buf;
+  } catch {
+    return null;
+  }
+}
 const ADMIN_CACHE_TTL_MS = 5 * 60 * 1000;
 
 /* ------------------------------------------------------------------ */
@@ -217,10 +233,10 @@ async function playLog(runtime, chatJid, track) {
       config.loggerChatJid,
       {
         text:
-          `*${config.botName} — play log*\n` +
-          `${truncate(track.title, 100)}\n` +
-          `Duration: ${track.duration || 'Live'} · Chat: ${chatJid}\n` +
-          `Requested by: ${track.requestedByName || track.requestedBy || ''}\n${track.url || ''}`,
+          `📋 *${config.botName} — play log*\n` +
+          `🎵 *${truncate(track.title, 100)}*\n` +
+          `⏱ ${track.duration || 'Live'} · 💬 ${chatJid}\n` +
+          `👤 ${track.requestedByName || track.requestedBy || ''}\n${track.url || ''}`,
       }
     );
   } catch {}
@@ -632,7 +648,7 @@ async function doPlay(ctx, { video = false, force = false } = {}) {
   if (playlistCount) {
     const titles = (result.tracks || [])
       .slice(0, 10)
-      .map((tr, i) => `${i + 1}. ${truncate(tr.title, 60)}`)
+      .map((tr, i) => `${i + 1}. *${truncate(tr.title, 60)}*`)
       .join('\n');
     await status.edit(
       t('playlist_queued', { count: playlistCount, titles }) +
@@ -684,8 +700,9 @@ const HANDLERS = {
       name: ctx.m.pushName || '',
       bot: config.botName,
     });
-    if (config.startImg && !ctx.isGroup) {
-      await ctx.runtime.sock.sendMessage(ctx.chatJid, { image: { url: config.startImg }, caption: text }, { quoted: ctx.m });
+    const startImage = imageField(config.startImg);
+    if (startImage && !ctx.isGroup) {
+      await ctx.runtime.sock.sendMessage(ctx.chatJid, { image: startImage, caption: text }, { quoted: ctx.m });
     } else {
       await ctx.reply(text);
     }
@@ -721,9 +738,10 @@ const HANDLERS = {
       disk: diskPct,
       transport: `${ctx.runtime.players.active().filter((p) => p.hasSession).length} active call(s)`,
     });
-    if (config.pingImg) {
+    const pingImage = imageField(config.pingImg);
+    if (pingImage) {
       try {
-        const sent = await ctx.runtime.sock.sendMessage(ctx.chatJid, { image: { url: config.pingImg }, caption: text });
+        const sent = await ctx.runtime.sock.sendMessage(ctx.chatJid, { image: pingImage, caption: text });
         if (sent?.key) await ctx.runtime.sock.sendMessage(ctx.chatJid, { text: ctx.t('pinging'), edit: status.key }).catch(() => {});
         return;
       } catch {}
@@ -757,7 +775,7 @@ const HANDLERS = {
     } else {
       text = t('queue_empty') + '\n' + snap.upcoming.map((tr, i) => t('queue_item', { n: i + 1, title: truncate(tr.title, 60), duration: tr.duration || 'Live' })).join('\n');
     }
-    if (player.paused) text += `\n(${t('queue_paused')})`;
+    if (player.paused) text += `\n⏸ _${t('queue_paused')}_`;
     const thumb = player.current?.thumbnail;
     if (thumb && /^https?:\/\//.test(thumb)) {
       try {
@@ -944,7 +962,7 @@ const HANDLERS = {
       return;
     }
     if (!ctx.args) {
-      const list = channels.slice(0, 40).map((c, i) => `${i + 1}. ${truncate(c.title, 60)}`).join('\n');
+      const list = channels.slice(0, 40).map((c, i) => `${i + 1}. *${truncate(c.title, 60)}*`).join('\n');
       await status.edit(t('tv_list', { channels: list, total: channels.length }));
       return;
     }
@@ -1004,10 +1022,10 @@ const HANDLERS = {
     });
     if (ctx.isSudo()) {
       const mem = process.memoryUsage();
-      text += `\nRAM: ${(mem.rss / 1048576).toFixed(1)}MB · Node ${process.version} · ${os.platform()} ${os.arch()}`;
-      text += `\nyt-dlp: ${ytdlp.ytdlpBinPath()}`;
+      text += `\n💾 RAM: ${(mem.rss / 1048576).toFixed(1)}MB · Node ${process.version} · ${os.platform()} ${os.arch()}`;
+      text += `\n🔧 yt-dlp: ${ytdlp.ytdlpBinPath()}`;
       const si = ytdlp.sessionInfo();
-      text += `\nytdlp session: ${ytSessionText(si)} (${si.configDir})`;
+      text += `\n🍪 yt-dlp session: ${ytSessionText(si)} (${si.configDir})`;
     }
     await ctx.reply(text);
   },
@@ -1017,7 +1035,7 @@ const HANDLERS = {
     const pl = ctx.runtime.players.active();
     if (!pl.length) return ctx.reply(ctx.t('active_vc_empty'));
     const lines = pl
-      .map((p, i) => `${i + 1}. ${p.chatJid} — ${truncate(p.current?.title || '(queued)', 50)}`)
+      .map((p) => `• *${truncate(p.current?.title || '(queued)', 50)}*\n  ${p.chatJid}`)
       .join('\n');
     await ctx.reply(ctx.t('active_vc_list', { lines }));
   },
@@ -1176,7 +1194,7 @@ const HANDLERS = {
     const source = store.getAudioPreset() ? ctx.t('quality_source_owner') : ctx.t('quality_source_config');
     if (!arg || arg === 'list' || arg === 'show') {
       const list = Object.entries(AUDIO_PRESETS)
-        .map(([name, desc]) => `- ${name}: ${desc}`)
+        .map(([name, desc]) => `• *${name}* — ${desc}`)
         .join('\n');
       return ctx.reply(ctx.t('quality_list', { preset: current, source, list }));
     }
@@ -1307,7 +1325,7 @@ const HANDLERS = {
     if (!ctx.isSudo()) return ctx.reply(ctx.t('sudo_only'));
     const lines = [ctx.t('doctor_title')];
     const d = await ytdlp.doctor().catch((e) => ({ ok: false, version: e.message }));
-    lines.push(ctx.t('doctor_ytdlp', { status: d.ok ? `${d.version} (${d.bin})` : `NOT WORKING — ${d.version || 'missing'} · run: npm run setup:ytdlp` }));
+    lines.push(ctx.t('doctor_ytdlp', { status: d.ok ? `✅ ${d.version} (${d.bin})` : `❌ NOT WORKING — ${d.version || 'missing'} · run: npm run setup:ytdlp` }));
     const si = ytdlp.sessionInfo();
     lines.push(ctx.t('doctor_ytdlp_session', { status: ytSessionText(si), dir: si.configDir }));
     // ffmpeg: system first, then ffmpeg-static bundled with baileys-mod
@@ -1330,10 +1348,10 @@ const HANDLERS = {
       });
       ff = v;
     }
-    lines.push(ctx.t('doctor_ffmpeg', { status: ff ? String(ff) : 'NOT FOUND — install ffmpeg (or rely on ffmpeg-static from baileys-mod)' }));
+    lines.push(ctx.t('doctor_ffmpeg', { status: ff ? `✅ ${ff}` : '❌ NOT FOUND — install ffmpeg (or rely on ffmpeg-static from baileys-mod)' }));
     const api = ['dialCall', 'offerCall', 'connectCall', 'joinCall', 'joinGroupCall', 'answerCall', 'getCallInfo', 'hangupCall'];
     const missing = api.filter((k) => typeof ctx.runtime.sock[k] !== 'function');
-    lines.push(ctx.t('doctor_baileys', { status: missing.length ? `MISSING: ${missing.join(', ')} (wrong baileys package?)` : 'all call methods present' }));
+    lines.push(ctx.t('doctor_baileys', { status: missing.length ? `❌ MISSING: ${missing.join(', ')} (wrong baileys package?)` : '✅ all call methods present' }));
     lines.push(ctx.t('doctor_calls', { count: ctx.runtime.players.active().filter((p) => p.hasSession).length }));
     await ctx.reply(lines.join('\n'));
   },

@@ -80,7 +80,7 @@ function findStation(query) {
 }
 
 function listText() {
-  return STATIONS.map((s) => `${s.n}. ${s.name}`).join('\n');
+  return STATIONS.map((s) => `${s.n}. *${s.name}*`).join('\n');
 }
 
 module.exports = { STATIONS, STATION_247, findStation, listText };

@@ -94,7 +94,7 @@ Prefix is `!` by default (`/` also works; configurable via `COMMAND_PREFIXES`).
 
 | Command | What it does |
 |---|---|
-| `!start` / `!help` | intro + command menu (localized) |
+| `!start` / `!help` | intro (bundled banner image in DM) + command menu (localized) |
 | `!ping` (alias `!alive`) | latency + uptime stats |
 | `!play <song\|url>` | join the VC and play (YouTube search first hit, URL, playlist, direct file/stream URL, or quoted audio) |
 | `!playforce` / `!play -f` | force-play now (like Telegram's `playforce`) |
@@ -150,6 +150,7 @@ full annotated list. Key settings:
 | `DURATION_LIMIT_MIN` / `QUEUE_LIMIT` / `PLAYLIST_LIMIT` | AlexaxMusic defaults: 60 min / 20 / 20 |
 | `AUTO_END_IDLE_SEC` | leave the VC after idle seconds with empty queue (0 = stay) |
 | `AUTO_ANSWER_CALLS` | answer incoming DM calls and stream the caller's queue |
+| `START_IMG` / `PING_IMG` | image URL or local path for `!start` (DM) / `!ping` replies; empty = bundled artwork in `assets/` (`bot-banner.jpg` / `bot-logo.jpg`) |
 | `AUDIO_PRESET` | call-audio quality preset, default `music-hd` (CELT-FB 48 kHz mono 64k — the library's speech default sounds muffled for songs). Presets: `speech`, `speech-hd`, `music`, `music-plus`, `music-stereo`, `music-hd`, `music-hd-96`, `music-max`, `music-max-128`. Owner-overridable live via `!quality` (persisted in `data/db.json`, wins over this env) |
 | `YTDLP_AUDIO_FORMAT` | `opus` (default), `mp3`, … (binary path is hardcoded to `<project>/bin/yt-dlp[.exe]`, auto-downloaded by postinstall) |
 | `YT_COOKIES_URLS` | comma-separated gist raw `cookies.txt` links (logged-in youtube.com exports); merged into `data/cookies.txt` and passed to yt-dlp via `--cookies` at boot / 6h / `!ytcookies` / on sign-in failure retries |
@@ -184,6 +185,7 @@ src/tv.js         TV channel list fetch/search (AlexaxMusic tv-channels.json)
 src/store.js      JSON store: sudoers, blacklist, auth users, per-group settings/lang
 src/i18n.js + src/locales/{en,si}.json
 src/config.js     env config (port of AlexaxMusic config.py)
+assets/           bundled !start banner + !ping logo (default START_IMG/PING_IMG artwork)
 scripts/          install-ytdlp.mjs (pinned yt-dlp + deno binaries, SHA-256 verified)
 test/bot.test.js  unit tests (parsers, store, queue mirror) — run: npm test
 ```

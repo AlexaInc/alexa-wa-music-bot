@@ -4,6 +4,7 @@
  * All values come from the environment (.env). Units match the Telegram bot:
  * DURATION_LIMIT is configured in minutes and converted to seconds here.
  */
+const fs = require('fs');
 const path = require('path');
 
 function envBool(name, def = false) {
@@ -20,6 +21,16 @@ function envList(name) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/** Bundled asset under the project root, or '' when not shipped/present. */
+function bundledImg(rel) {
+  const p = path.join(__dirname, '..', rel);
+  try {
+    return fs.statSync(p).isFile() ? p : '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -123,8 +134,10 @@ const config = {
   // in the store, which wins over this env value).
   audioPreset: (process.env.AUDIO_PRESET || process.env.CALL_AUDIO_PRESET || 'music-hd').trim().toLowerCase(),
   rejectIncomingCalls: envBool('REJECT_INCOMING_CALLS', false),
-  startImg: process.env.START_IMG || '',
-  pingImg: process.env.PING_IMG || '',
+  // !start / !ping images: env URL or local path wins; otherwise the
+  // bundled bot artwork in ./assets ships as the default.
+  startImg: process.env.START_IMG || bundledImg('assets/bot-banner.jpg'),
+  pingImg: process.env.PING_IMG || bundledImg('assets/bot-logo.jpg'),
 
   // yt-dlp (YouTube backend; replaced lunyx-dl)
   // Binary location is hardcoded in src/ytdlp.js
