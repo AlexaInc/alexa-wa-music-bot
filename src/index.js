@@ -191,7 +191,7 @@ async function start() {
     },
     browser: [config.botName, 'Chrome', '1.0.0'],
     syncFullHistory: false,
-    markOnlineOnConnect: false,
+    markOnlineOnConnect: true, // show online presence on connect/reconnect
   });
   runtime.sock = sock;
   runtime.players.sock = sock;
@@ -248,12 +248,27 @@ async function start() {
     for (const m of messages) {
       if (!m?.message || m.key?.fromMe) continue;
       const chatJid = m.key.remoteJid;
+      // Presence: mark seen (blue ticks) + show typing while handling.
+      // Best-effort only -- presence failures must never block commands.
+      const chatType = chatJid && (chatJid.endsWith('@s.whatsapp.net') || chatJid.endsWith('@lid') || chatJid.endsWith('@g.us'));
+      if (chatType) {
+        sock.readMessages([m.key]).catch(() => {});
+        sock.sendPresenceUpdate('composing', chatJid).catch(() => {});
+      }
+      // Keep typing alive during long commands (e.g. yt-dlp downloads).
+      const typingTimer = chatType ? setInterval(() => sock.sendPresenceUpdate('composing', chatJid).catch(() => {}), 8000) : null;
       // Serialise per chat so rapid !play commands keep queue order.
       const prev = runtime.chatChains.get(chatJid) || Promise.resolve();
       const next = prev
         .catch(() => {})
         .then(() => commands.handleMessage(runtime, m))
-        .catch((e) => logger.error(`[commands] unhandled: ${e.stack || e.message}`));
+        .catch((e) => logger.error(`[commands] unhandled: ${e.stack || e.message}`))
+        .finally(() => {
+          if (chatType) {
+            clearInterval(typingTimer);
+            sock.sendPresenceUpdate('paused', chatJid).catch(() => {});
+          }
+        });
       runtime.chatChains.set(chatJid, next);
     }
   });
